@@ -1,0 +1,73 @@
+BEGIN;
+
+CREATE TABLE catalog (
+    id UUID PRIMARY KEY,
+    description VARCHAR(255) NOT NULL,
+    hours DOUBLE PRECISION NOT NULL CHECK (hours > 0 AND hours < 'Infinity'::DOUBLE PRECISION),
+    price_per_hour NUMERIC NOT NULL CHECK (price_per_hour > 0),
+    active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE UNIQUE INDEX ux_catalog_active_description ON catalog (description) WHERE active;
+
+CREATE TABLE stock (
+    id UUID PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    brand VARCHAR(255) NOT NULL,
+    price NUMERIC NOT NULL CHECK (price > 0),
+    amount INTEGER NOT NULL CHECK (amount >= 0),
+    reserved_amount INTEGER NOT NULL DEFAULT 0 CHECK (reserved_amount >= 0),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    CHECK (amount::BIGINT + reserved_amount <= 2147483647)
+);
+
+CREATE UNIQUE INDEX ux_stock_active_name_brand ON stock (name, brand) WHERE active;
+
+CREATE TABLE order_reservations (
+    order_id UUID PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('EDITABLE', 'LOCKED', 'COMPLETED', 'RELEASED')),
+    lock_operation_id UUID,
+    CHECK ((status = 'EDITABLE') = (lock_operation_id IS NULL))
+);
+
+CREATE TABLE order_reservation_services (
+    order_id UUID NOT NULL REFERENCES order_reservations (order_id) ON DELETE RESTRICT,
+    service_id UUID NOT NULL REFERENCES catalog (id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    description VARCHAR(255) NOT NULL,
+    hours NUMERIC NOT NULL CHECK (hours > 0),
+    price_per_hour NUMERIC NOT NULL CHECK (price_per_hour > 0),
+    PRIMARY KEY (order_id, service_id)
+);
+
+CREATE INDEX ix_order_reservation_services_service_id ON order_reservation_services (service_id);
+
+CREATE TABLE order_reservation_materials (
+    order_id UUID NOT NULL REFERENCES order_reservations (order_id) ON DELETE RESTRICT,
+    material_id UUID NOT NULL REFERENCES stock (id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    name VARCHAR(255) NOT NULL,
+    brand VARCHAR(255) NOT NULL,
+    unit_price NUMERIC NOT NULL CHECK (unit_price > 0),
+    PRIMARY KEY (order_id, material_id)
+);
+
+CREATE INDEX ix_order_reservation_materials_material_id ON order_reservation_materials (material_id);
+
+-- A rejected operation can be recorded even when the reservation did not exist.
+CREATE TABLE order_reservation_operations (
+    order_id UUID NOT NULL,
+    operation_id UUID NOT NULL,
+    operation_type TEXT NOT NULL,
+    request TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY (order_id, operation_id)
+);
+
+INSERT INTO stock (id, name, brand, price, amount, reserved_amount)
+VALUES ('b03ae302-a3dc-40ba-a7ce-2430a7f0ee5d', 'Óleo de motor', 'Lubrax', 10.99, 10, 0);
+
+INSERT INTO catalog (id, description, hours, price_per_hour)
+VALUES ('8dcc551f-5c3a-4746-8f51-a18be6107a2f', 'Troca de Óleo', 1, 20);
+
+COMMIT;

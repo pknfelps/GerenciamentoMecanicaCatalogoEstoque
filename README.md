@@ -1,21 +1,23 @@
 # Catálogo e Estoque
 
-Catálogo, estoque e reservas da oficina. A solução GerenciamentoMecanicaCatalogoEstoque.slnx contém a base executável .NET 10 da Fase 4.
+Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catálogo de serviços, o estoque de materiais e as reservas das ordens de serviço em seu próprio database PostgreSQL.
 
-## Projetos
+## Execução local
 
-- `src/GerenciamentoMecanicaCatalogoEstoque` — Catálogo, estoque e reservas da oficina.
+1. Crie um database PostgreSQL vazio e aplique `sql/Init.sql` com `psql -v ON_ERROR_STOP=1`. O script cria o esquema e inclui os registros educacionais de catálogo e estoque.
+2. Configure `ConnectionStrings__DefaultConnection`, `Jwt__Issuer`, `Jwt__Audience` e `Jwt__Key` com os valores do ambiente. O serviço valida os tokens HS256 da AuthFunction nas rotas operacionais nesta etapa.
+3. Execute `dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque` com o SDK .NET 10. Os endpoints `/health/live` e `/health/ready` verificam o processo e a conexão com o PostgreSQL, respectivamente.
 
-## Build e execução local
+As operações de `/Catalog` e `/Stock` usam o perfil `Mechanic` e preservam as rotas e formatos da API. As operações `DELETE` inativam os cadastros e os removem das consultas operacionais. Itens inativos podem permanecer em reservas existentes e ficam indisponíveis para inclusões e aumentos.
 
-Com o SDK do .NET 10 instalado, compile a solução a partir da raiz do repositório.
+## Reservas
 
-```bash
-dotnet build GerenciamentoMecanicaCatalogoEstoque.slnx -c Release
-```
+A interface de aplicação `IReservations` permite consultar, ajustar, bloquear, reabrir, liberar e consumir a reserva. O identificador externo `order_id` é a chave da reserva. Cada ajuste recebe a composição desejada de serviços e materiais. Remover um item da composição libera sua quantidade de material. O estoque guarda a quantidade disponível em `amount` e a reservada em `reserved_amount`.
 
-Execute o serviço e consulte `GET /health/live` para conferir se o processo está rodando.
+Os itens guardam quantidades e valores de referência daquele diagnóstico. Aumentos ou reduções de quantidade mantêm os valores dos itens já presentes. O estoque aplica as movimentações e grava o resultado da operação na mesma transação. A repetição da mesma operação com os mesmos dados devolve o resultado gravado.
 
-```bash
-dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque --no-launch-profile -- --urls http://127.0.0.1:8080
-```
+A publicação das rotas internas e a integração com OS e Pagamento por HTTP e SQS seguem na REQ-03.
+
+## Testes
+
+Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL descartável. Como alternativa, configure `CATALOG_STOCK_TEST_DB_CONNECTION` com a string de conexão de um database **vazio e descartável**. A suíte aplica o SQL de inicialização nesse database.

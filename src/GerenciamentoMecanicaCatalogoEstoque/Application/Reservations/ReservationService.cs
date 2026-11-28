@@ -1,0 +1,203 @@
+using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
+using GerenciamentoMecanicaCatalogoEstoque.Domain.Stock;
+using System.Text.Json;
+
+namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
+
+internal sealed class ReservationService(IReservationStore store, IStockRepository stock, ITransactionManager transactions) : IReservations
+{
+    private static readonly ReservationError InvalidItems = new(400, "INVALID_RESERVATION_ITEMS",
+        "Informe identificadores válidos e únicos e quantidades positivas.");
+    private static readonly ReservationError MissingReservation = new(404, "RESERVATION_NOT_FOUND",
+        "Reserva da OS não encontrada.");
+    private static readonly ReservationError LockedReservation = new(409, "RESERVATION_LOCKED",
+        "A reserva precisa estar editável.");
+    private static readonly ReservationError StaleLock = new(409, "RESERVATION_LOCK_MISMATCH",
+        "A reserva não está bloqueada pela operação informada.");
+
+    public Task<Reservation?> GetAsync(Guid orderId) =>
+        transactions.ExecuteInTransaction(() => store.GetAsync(orderId, forUpdate: false));
+
+    public Task<ReservationResult> ReplaceAsync(Guid orderId, ReservationItems operation) =>
+        ExecuteItemsAsync(orderId, operation, "replace", ReplaceAsync);
+
+    public Task<ReservationResult> LockAsync(Guid orderId, ReservationItems operation) =>
+        ExecuteItemsAsync(orderId, operation, "lock", LockAsync);
+
+    public Task<ReservationResult> ReopenAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
+        FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Editable, "reopen");
+
+    public Task<ReservationResult> ReleaseAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
+        FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Released, "release");
+
+    public Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
+        FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Completed, "complete");
+
+    private Task<ReservationResult> ExecuteItemsAsync(Guid orderId, ReservationItems items, string type,
+        Func<Guid, Reservation?, ReservationItems, Task<ReservationResult>> apply)
+    {
+        var operationId = items.OperationId;
+        if (orderId == Guid.Empty || operationId == Guid.Empty ||
+            !ValidItems(items.Services) || !ValidItems(items.Materials))
+            return Task.FromResult(ReservationResult.Rejected(orderId, operationId, InvalidItems));
+
+        // Request equality is based on item composition, regardless of list order.
+        var normalized = items with
+        {
+            Services = items.Services.OrderBy(item => item.Id).ToArray(),
+            Materials = items.Materials.OrderBy(item => item.Id).ToArray()
+        };
+        return ExecuteAsync(orderId, operationId, type, JsonSerializer.Serialize(normalized),
+            current => apply(orderId, current, normalized));
+    }
+
+    private Task<ReservationResult> ExecuteAsync(Guid orderId, Guid operationId, string type, string request,
+        Func<Reservation?, Task<ReservationResult>> apply) =>
+        transactions.ExecuteInTransaction(async () =>
+        {
+            await store.LockOrderAsync(orderId);
+            var saved = await store.FindOperationAsync(orderId, operationId);
+            if (saved is not null)
+            {
+                if (saved.Type != type || saved.Request != request)
+                    return ReservationResult.Rejected(orderId, operationId,
+                        new(409, "RESERVATION_OPERATION_CONFLICT", "Identificador de operação já usado com outros dados."));
+                return JsonSerializer.Deserialize<ReservationResult>(saved.Result)
+                    ?? throw new InvalidOperationException("Resultado da operação de reserva inválido.");
+            }
+
+            var current = await store.GetAsync(orderId, forUpdate: true);
+            var result = await apply(current);
+            await store.RecordOperationAsync(type, request, result);
+            return result;
+        });
+
+    private async Task<ReservationResult> ReplaceAsync(Guid orderId, Reservation? current, ReservationItems items)
+    {
+        var operationId = items.OperationId;
+        if (current is not null && current.Status != ReservationStatus.Editable)
+            return ReservationResult.Rejected(orderId, operationId, LockedReservation);
+
+        var previousServices = current?.Services.ToDictionary(item => item.ServiceId) ?? [];
+        var previousMaterials = current?.Materials.ToDictionary(item => item.MaterialId) ?? [];
+        var desiredMaterials = items.Materials.ToDictionary(item => item.Id);
+        var serviceResources = await store.LockServicesAsync(items.Services.Select(item => item.Id).ToArray());
+        var materialIds = previousMaterials.Keys.Union(desiredMaterials.Keys).ToArray();
+        var materialResources = await store.LockMaterialsAsync(materialIds);
+
+        List<ReservedService> services = [];
+        foreach (var item in items.Services)
+        {
+            var previous = previousServices.GetValueOrDefault(item.Id);
+            if (!serviceResources.TryGetValue(item.Id, out var resource) ||
+                (!resource.Active && item.Quantity > (previous?.Quantity ?? 0)))
+                return ReservationResult.Rejected(orderId, operationId,
+                    new(422, "SERVICE_UNAVAILABLE", $"Serviço indisponível para a quantidade solicitada: {item.Id}."));
+
+            services.Add(previous is null
+                ? new(item.Id, item.Quantity, resource.Description, (decimal)resource.Hours, resource.PricePerHour)
+                : previous with { Quantity = item.Quantity });
+        }
+
+        List<ReservedMaterial> materials = [];
+        List<(IMaterial Material, int Delta)> movements = [];
+        foreach (var id in materialIds)
+        {
+            var previous = previousMaterials.GetValueOrDefault(id);
+            var quantity = desiredMaterials.GetValueOrDefault(id)?.Quantity ?? 0;
+            var delta = quantity - (previous?.Quantity ?? 0);
+            if (!materialResources.TryGetValue(id, out var resource) || (delta > 0 && !resource.Active))
+                return ReservationResult.Rejected(orderId, operationId,
+                    new(422, "MATERIAL_UNAVAILABLE", $"Material indisponível para a quantidade solicitada: {id}."));
+
+            var material = resource.Material;
+            if (delta > material.Amount)
+                return ReservationResult.Rejected(orderId, operationId,
+                    new(422, "INSUFFICIENT_STOCK", $"Saldo insuficiente para o material {id}."));
+            if (delta != 0)
+                movements.Add((material, delta));
+            if (quantity > 0)
+                materials.Add(previous is null
+                    ? new(id, quantity, material.Name, material.Brand, material.Price)
+                    : previous with { Quantity = quantity });
+        }
+
+        // Apply movements only after validating every item so a rejection can be recorded without partial edits.
+        foreach (var (material, delta) in movements)
+        {
+            if (delta > 0)
+                material.ReserveAmount(delta);
+            else
+                material.RestoreAmount(-delta);
+            await stock.UpdateMaterialAmount(material);
+        }
+
+        var updated = new Reservation(orderId, ReservationStatus.Editable, null, services,
+            materials.OrderBy(item => item.MaterialId).ToArray());
+        await store.SaveAsync(updated, replaceItems: true);
+        return ReservationResult.Accepted(updated, operationId, created: current is null);
+    }
+
+    private async Task<ReservationResult> LockAsync(Guid orderId, Reservation? current, ReservationItems items)
+    {
+        var operationId = items.OperationId;
+        if (current is null)
+            return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+        if (current.Status != ReservationStatus.Editable)
+            return ReservationResult.Rejected(orderId, operationId, LockedReservation);
+        if (items.Services.Count + items.Materials.Count == 0 ||
+            !SameItems(current.Services.Select(item => new ItemQuantity(item.ServiceId, item.Quantity)), items.Services) ||
+            !SameItems(current.Materials.Select(item => new ItemQuantity(item.MaterialId, item.Quantity)), items.Materials))
+            return ReservationResult.Rejected(orderId, operationId,
+                new(409, "RESERVATION_ITEMS_MISMATCH", "O bloqueio exige a composição vigente e pelo menos um item."));
+
+        var updated = current with { Status = ReservationStatus.Locked, LockOperationId = operationId };
+        await store.SaveAsync(updated, replaceItems: false);
+        return ReservationResult.Accepted(updated, operationId);
+    }
+
+    private Task<ReservationResult> FinishAsync(Guid orderId, Guid operationId, Guid lockOperationId,
+        ReservationStatus target, string type)
+    {
+        if (orderId == Guid.Empty || operationId == Guid.Empty || lockOperationId == Guid.Empty)
+            return Task.FromResult(ReservationResult.Rejected(orderId, operationId,
+                new(400, "INVALID_RESERVATION_OPERATION", "Informe os identificadores da OS, operação e bloqueio.")));
+
+        return ExecuteAsync(orderId, operationId, type, lockOperationId.ToString("D"), async current =>
+        {
+            if (current is null)
+                return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+            if (current.Status != ReservationStatus.Locked || current.LockOperationId != lockOperationId)
+                return ReservationResult.Rejected(orderId, operationId, StaleLock);
+
+            if (target != ReservationStatus.Editable)
+            {
+                var resources = await store.LockMaterialsAsync(current.Materials.Select(item => item.MaterialId).ToArray());
+                foreach (var item in current.Materials)
+                {
+                    var material = resources[item.MaterialId].Material;
+                    if (target == ReservationStatus.Released)
+                        material.RestoreAmount(item.Quantity);
+                    else
+                        material.ConsumeReservedAmount(item.Quantity);
+                    await stock.UpdateMaterialAmount(material);
+                }
+            }
+
+            var updated = current with
+            {
+                Status = target,
+                LockOperationId = target == ReservationStatus.Editable ? null : lockOperationId
+            };
+            await store.SaveAsync(updated, replaceItems: false);
+            return ReservationResult.Accepted(updated, operationId);
+        });
+    }
+
+    private static bool ValidItems(IReadOnlyList<ItemQuantity>? items) =>
+        items is not null && items.All(item => item is not null && item.Id != Guid.Empty && item.Quantity > 0) &&
+        items.Select(item => item.Id).Distinct().Count() == items.Count;
+
+    private static bool SameItems(IEnumerable<ItemQuantity> current, IReadOnlyList<ItemQuantity> expected) =>
+        current.OrderBy(item => item.Id).SequenceEqual(expected);
+}

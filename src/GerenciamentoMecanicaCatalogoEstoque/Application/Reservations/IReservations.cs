@@ -1,0 +1,39 @@
+namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
+
+public interface IReservations
+{
+    Task<Reservation?> GetAsync(Guid orderId);
+    Task<ReservationResult> ReplaceAsync(Guid orderId, ReservationItems operation);
+    Task<ReservationResult> LockAsync(Guid orderId, ReservationItems operation);
+    Task<ReservationResult> ReopenAsync(Guid orderId, Guid operationId, Guid lockOperationId);
+    Task<ReservationResult> ReleaseAsync(Guid orderId, Guid operationId, Guid lockOperationId);
+    Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId);
+}
+
+public sealed record ItemQuantity(Guid Id, int Quantity);
+
+public sealed record ReservationItems(
+    Guid OperationId, IReadOnlyList<ItemQuantity> Services, IReadOnlyList<ItemQuantity> Materials);
+
+public enum ReservationStatus { Editable, Locked, Completed, Released }
+
+public sealed record ReservedService(Guid ServiceId, int Quantity, string Description, decimal Hours, decimal PricePerHour);
+public sealed record ReservedMaterial(Guid MaterialId, int Quantity, string Name, string Brand, decimal UnitPrice);
+
+public sealed record Reservation(
+    Guid OrderId,
+    ReservationStatus Status,
+    Guid? LockOperationId,
+    IReadOnlyList<ReservedService> Services,
+    IReadOnlyList<ReservedMaterial> Materials);
+
+public sealed record ReservationError(int StatusCode, string Code, string Detail);
+
+public sealed record ReservationResult(Guid OrderId, Guid OperationId, bool Created, Reservation? Reservation, ReservationError? Error)
+{
+    internal static ReservationResult Rejected(Guid orderId, Guid operationId, ReservationError error) =>
+        new(orderId, operationId, false, null, error);
+
+    internal static ReservationResult Accepted(Reservation reservation, Guid operationId, bool created = false) =>
+        new(reservation.OrderId, operationId, created, reservation, null);
+}

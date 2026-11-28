@@ -1,0 +1,374 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text;
+using Dapper;
+using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
+using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Catalog;
+using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Stock;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Tokens;
+using Npgsql;
+using Testcontainers.PostgreSql;
+
+namespace GerenciamentoMecanicaCatalogoEstoque.Tests;
+
+[NonParallelizable]
+public sealed class CatalogStockTests
+{
+    private PostgreSqlContainer? postgres;
+    private TestHost host = null!;
+    private HttpClient client = null!;
+    private string connectionString = null!;
+
+    [OneTimeSetUp]
+    public async Task Initialize()
+    {
+        var externalConnection = Environment.GetEnvironmentVariable("CATALOG_STOCK_TEST_DB_CONNECTION");
+        if (string.IsNullOrWhiteSpace(externalConnection))
+        {
+            postgres = new PostgreSqlBuilder("postgres:16").WithDatabase("catalog_stock_tests").Build();
+            await postgres.StartAsync();
+            connectionString = postgres.GetConnectionString();
+        }
+        else
+            connectionString = externalConnection;
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        var count = await connection.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'");
+        Assert.That(count, Is.Zero, "Use um database PostgreSQL descartável e vazio.");
+        await connection.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Init.sql")));
+        host = new TestHost(connectionString);
+        client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateToken("Mechanic");
+    }
+
+    [OneTimeTearDown]
+    public async Task DisposeAsync()
+    {
+        client?.Dispose();
+        if (host is not null)
+            await host.DisposeAsync();
+        if (postgres is not null)
+            await postgres.DisposeAsync();
+    }
+
+    [Test]
+    public async Task CatalogAndStockExposeTheirCrudToMechanics()
+    {
+        using var anonymous = host.CreateClient();
+        using var unauthorized = await anonymous.GetAsync("/Catalog");
+        Assert.That(unauthorized.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+        anonymous.DefaultRequestHeaders.Authorization = CreateToken("Customer");
+        using var forbidden = await anonymous.GetAsync("/Stock");
+        Assert.That(forbidden.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+
+        var seededService = (await client.GetFromJsonAsync<ServiceResponse[]>(
+            "/Catalog?id=8dcc551f-5c3a-4746-8f51-a18be6107a2f"))!.Single();
+        var seededMaterial = (await client.GetFromJsonAsync<MaterialResponse[]>(
+            "/Stock?id=b03ae302-a3dc-40ba-a7ce-2430a7f0ee5d"))!.Single();
+        Assert.That(seededService.PricePerHour, Is.EqualTo(20m));
+        Assert.That(seededMaterial.Price, Is.EqualTo(10.99m));
+
+        var service = await NewServiceAsync();
+        using var catalogUpdate = await client.PatchAsJsonAsync($"/Catalog/{service.Id}",
+            new { description = service.Description, hours = 3f, pricePerHour = 45m, amount = 1 });
+        Assert.That(catalogUpdate.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        var updated = (await client.GetFromJsonAsync<ServiceResponse[]>($"/Catalog?id={service.Id}"))!.Single();
+        Assert.That((updated.Hours, updated.PricePerHour), Is.EqualTo((3f, 45m)));
+        using var catalogDelete = await client.DeleteAsync($"/Catalog/{service.Id}");
+        Assert.That(catalogDelete.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(await client.GetFromJsonAsync<ServiceResponse[]>($"/Catalog?id={service.Id}"), Is.Empty);
+
+        var material = await NewMaterialAsync(5);
+        using var addition = await client.PostAsJsonAsync($"/Stock/amount/{material.Id}", new { value = 3 });
+        Assert.That(addition.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        using var removal = await client.PatchAsJsonAsync($"/Stock/amount/{material.Id}", new { value = 2 });
+        Assert.That(removal.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        using var tooMuch = await client.PatchAsJsonAsync($"/Stock/amount/{material.Id}", new { value = 7 });
+        Assert.That((int)tooMuch.StatusCode, Is.EqualTo(422));
+        using var newPrice = await client.PatchAsJsonAsync($"/Stock/price/{material.Id}", new { value = 24.99m });
+        Assert.That(newPrice.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        var stock = await StockAsync(material.Id);
+        Assert.That((stock.Amount, stock.ReservedAmount, stock.Price), Is.EqualTo((6, 0, 24.99m)));
+        using var stockDelete = await client.DeleteAsync($"/Stock/{material.Id}");
+        Assert.That(stockDelete.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        Assert.That(await client.GetFromJsonAsync<MaterialResponse[]>($"/Stock?id={material.Id}"), Is.Empty);
+    }
+
+    [Test]
+    public async Task DuplicateActiveResourcesAreRejected()
+    {
+        var service = await NewServiceAsync();
+        using var duplicateService = await client.PostAsJsonAsync("/Catalog",
+            new { description = service.Description, hours = 1, pricePerHour = 10, amount = 1 });
+        Assert.That(duplicateService.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+        var material = await NewMaterialAsync(5);
+        using var duplicateMaterial = await client.PostAsJsonAsync("/Stock",
+            new { name = material.Name, brand = material.Brand, price = 12, amount = 5 });
+        Assert.That(duplicateMaterial.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+    }
+
+    [Test]
+    public async Task InsufficientStockPreservesAllPreviousItemsAndReplaysTheRejection()
+    {
+        var first = await NewMaterialAsync(5);
+        var second = await NewMaterialAsync(1);
+        var order = Guid.NewGuid();
+        var initial = Items(materials: [new(first.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, initial))).Created, Is.True);
+
+        var rejected = Items(materials: [new(first.Id, 4), new(second.Id, 2)]);
+        var failure = await Reserve(r => r.ReplaceAsync(order, rejected));
+        Assert.That(failure.Error?.Code, Is.EqualTo("INSUFFICIENT_STOCK"));
+        var firstStock = await StockAsync(first.Id);
+        Assert.That((firstStock.Amount, firstStock.ReservedAmount), Is.EqualTo((3, 2)));
+        var current = await Reserve(r => r.GetAsync(order));
+        Assert.That(current!.Materials.Single().Quantity, Is.EqualTo(2));
+
+        using var added = await client.PostAsJsonAsync($"/Stock/amount/{second.Id}", new { value = 2 });
+        Assert.That(added.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var replay = await Reserve(r => r.ReplaceAsync(order, rejected));
+        Assert.That(replay.Error, Is.EqualTo(failure.Error));
+        var retry = await Reserve(r => r.ReplaceAsync(order, rejected with { OperationId = Guid.NewGuid() }));
+        Assert.That(retry.Error, Is.Null);
+        var secondStock = await StockAsync(second.Id);
+        Assert.That((secondStock.Amount, secondStock.ReservedAmount), Is.EqualTo((1, 2)));
+    }
+
+    [Test]
+    public async Task ExistingItemsKeepTheirReferenceValuesAndNewItemsUseTheirCurrentPrice()
+    {
+        var service = await NewServiceAsync();
+        var material = await NewMaterialAsync(6);
+        var other = await NewMaterialAsync(3);
+        var order = Guid.NewGuid();
+        var initial = Items([new(service.Id, 1)], [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, initial))).Error, Is.Null);
+
+        using var rename = await client.PatchAsJsonAsync($"/Catalog/{service.Id}",
+            new { description = UniqueName("Atualizado"), hours = 3, pricePerHour = 200, amount = 1 });
+        Assert.That(rename.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        using var repriced = await client.PatchAsJsonAsync($"/Stock/price/{material.Id}", new { value = 200m });
+        Assert.That(repriced.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        using var otherPrice = await client.PatchAsJsonAsync($"/Stock/price/{other.Id}", new { value = 99.99m });
+        Assert.That(otherPrice.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+
+        var revised = Items([new(service.Id, 2)], [new(material.Id, 1), new(other.Id, 2)]);
+        var revisedResult = await Reserve(r => r.ReplaceAsync(order, revised));
+        Assert.That(revisedResult.Error, Is.Null);
+        var current = (await Reserve(r => r.GetAsync(order)))!;
+        var reservedService = current.Services.Single();
+        Assert.That((reservedService.Quantity, reservedService.Description, reservedService.Hours, reservedService.PricePerHour),
+            Is.EqualTo((2, service.Description, 1.25m, service.PricePerHour)));
+        Assert.That(current.Materials.Single(x => x.MaterialId == material.Id).UnitPrice, Is.EqualTo(material.Price));
+        Assert.That(current.Materials.Single(x => x.MaterialId == other.Id).UnitPrice, Is.EqualTo(99.99m));
+    }
+
+    [Test]
+    public async Task LockRequiresExactCompositionAndReopeningKeepsReservedStock()
+    {
+        var material = await NewMaterialAsync(7);
+        var order = Guid.NewGuid();
+        var initial = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, initial))).Error, Is.Null);
+
+        var wrong = Items(materials: [new(material.Id, 1)]);
+        Assert.That((await Reserve(r => r.LockAsync(order, wrong))).Error?.Code, Is.EqualTo("RESERVATION_ITEMS_MISMATCH"));
+        var lockItems = initial with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Reservation?.LockOperationId, Is.EqualTo(lockItems.OperationId));
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, wrong with { OperationId = Guid.NewGuid() }))).Error?.Code,
+            Is.EqualTo("RESERVATION_LOCKED"));
+        var stale = await Reserve(r => r.ReopenAsync(order, Guid.NewGuid(), Guid.NewGuid()));
+        Assert.That(stale.Error?.Code, Is.EqualTo("RESERVATION_LOCK_MISMATCH"));
+
+        var reopened = await Reserve(r => r.ReopenAsync(order, Guid.NewGuid(), lockItems.OperationId));
+        Assert.That(reopened.Reservation?.Status, Is.EqualTo(ReservationStatus.Editable));
+        Assert.That(reopened.Reservation?.LockOperationId, Is.Null);
+        Assert.That((await StockAsync(material.Id)).ReservedAmount, Is.EqualTo(2));
+        var retriedLock = await Reserve(r => r.LockAsync(order, lockItems));
+        Assert.That(retriedLock.Reservation?.Status, Is.EqualTo(ReservationStatus.Locked));
+        Assert.That((await Reserve(r => r.GetAsync(order)))?.Status, Is.EqualTo(ReservationStatus.Editable));
+    }
+
+    [Test]
+    public async Task InactiveItemsCanBeReducedAndReleasedButNotIncreased()
+    {
+        var material = await NewMaterialAsync(6);
+        var service = await NewServiceAsync();
+        var order = Guid.NewGuid();
+        var initial = Items([new(service.Id, 2)], [new(material.Id, 3)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, initial))).Error, Is.Null);
+        using var deletedMaterial = await client.DeleteAsync($"/Stock/{material.Id}");
+        Assert.That(deletedMaterial.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        using var deletedService = await client.DeleteAsync($"/Catalog/{service.Id}");
+        Assert.That(deletedService.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var materialIncrease = Items([new(service.Id, 2)], [new(material.Id, 4)]);
+        var serviceIncrease = Items([new(service.Id, 3)], [new(material.Id, 3)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, materialIncrease))).Error?.Code, Is.EqualTo("MATERIAL_UNAVAILABLE"));
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, serviceIncrease))).Error?.Code, Is.EqualTo("SERVICE_UNAVAILABLE"));
+
+        var reduced = Items([new(service.Id, 1)], [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, reduced))).Error, Is.Null);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((4, 2)));
+        var lockItems = reduced with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        var operationId = Guid.NewGuid();
+        var released = await Reserve(r => r.ReleaseAsync(order, operationId, lockItems.OperationId));
+        Assert.That(released.Reservation?.Status, Is.EqualTo(ReservationStatus.Released));
+        Assert.That((await Reserve(r => r.ReleaseAsync(order, operationId, lockItems.OperationId))).Error, Is.Null);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((6, 0)));
+        var current = await Reserve(r => r.GetAsync(order));
+        Assert.That(current!.Materials.Single().Quantity, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task CompletionConsumesReservedQuantityOnce()
+    {
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        var operationId = Guid.NewGuid();
+        var result = await Reserve(r => r.CompleteAsync(order, operationId, lockItems.OperationId));
+        Assert.That(result.Reservation?.Status, Is.EqualTo(ReservationStatus.Completed));
+        Assert.That((await Reserve(r => r.CompleteAsync(order, operationId, lockItems.OperationId))).Error, Is.Null);
+        Assert.That((await Reserve(r => r.CompleteAsync(order, Guid.NewGuid(), lockItems.OperationId))).Error?.StatusCode, Is.EqualTo(409));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 0)));
+    }
+
+    [Test]
+    public async Task ServicesOnlyReservationCanBeLockedAndCompleted()
+    {
+        var service = await NewServiceAsync();
+        var order = Guid.NewGuid();
+        var items = Items([new(service.Id, 1)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Created, Is.True);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        var result = await Reserve(r => r.CompleteAsync(order, Guid.NewGuid(), lockItems.OperationId));
+        Assert.That(result.Reservation?.Status, Is.EqualTo(ReservationStatus.Completed));
+        Assert.That(result.Reservation?.Materials, Is.Empty);
+    }
+
+    [Test]
+    public async Task ConcurrentOrdersCannotReserveTheSameAvailableStockTwice()
+    {
+        var material = await NewMaterialAsync(5);
+        var initial = Items(materials: [new(material.Id, 4)]);
+        var firstOrder = Guid.NewGuid();
+        var secondOrder = Guid.NewGuid();
+        var results = await Task.WhenAll(
+            Task.Run(() => Reserve(r => r.ReplaceAsync(firstOrder, initial))),
+            Task.Run(() => Reserve(r => r.ReplaceAsync(secondOrder, initial))));
+        Assert.That(results.Count(x => x.Created), Is.EqualTo(1));
+        Assert.That(results.Single(x => x.Error is not null).Error!.Code, Is.EqualTo("INSUFFICIENT_STOCK"));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((1, 4)));
+    }
+
+    [Test]
+    public async Task OperationIdentityUsesCompositionAndRejectsConflictingReuse()
+    {
+        var first = await NewMaterialAsync(3);
+        var second = await NewMaterialAsync(3);
+        var order = Guid.NewGuid();
+        var initial = Items(materials: [new(first.Id, 2), new(second.Id, 2)]);
+        var reversed = initial with { Materials = initial.Materials.Reverse().ToArray() };
+        var results = await Task.WhenAll(
+            Task.Run(() => Reserve(r => r.ReplaceAsync(order, initial))),
+            Task.Run(() => Reserve(r => r.ReplaceAsync(order, reversed))));
+        Assert.That(results.All(x => x.Created && x.Error is null), Is.True);
+
+        var conflicting = initial with { Materials = [new(first.Id, 1)] };
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, conflicting))).Error?.Code,
+            Is.EqualTo("RESERVATION_OPERATION_CONFLICT"));
+        Assert.That(await StoredBalanceAsync(first.Id), Is.EqualTo((1, 2)));
+        Assert.That(await StoredBalanceAsync(second.Id), Is.EqualTo((1, 2)));
+    }
+
+    [Test]
+    public async Task EmptyReservationCanBeEditedButCannotBeLocked()
+    {
+        var order = Guid.NewGuid();
+        Assert.That((await Reserve(r => r.LockAsync(order, Items()))).Error?.StatusCode, Is.EqualTo(404));
+        var material = await NewMaterialAsync(3);
+        var repeated = Items(materials: [new(material.Id, 1), new(material.Id, 1)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, repeated))).Error?.StatusCode, Is.EqualTo(400));
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, Items()))).Created, Is.True);
+        Assert.That((await Reserve(r => r.LockAsync(order, Items()))).Error?.StatusCode, Is.EqualTo(409));
+    }
+
+    private async Task<ServiceResponse> NewServiceAsync()
+    {
+        var description = UniqueName("Serviço");
+        using var response = await client.PostAsJsonAsync("/Catalog", new { description, hours = 1.25f, pricePerHour = 52.9m, amount = 1 });
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        return (await client.GetFromJsonAsync<ServiceResponse[]>("/Catalog?description=" + Uri.EscapeDataString(description)))!.Single();
+    }
+
+    private async Task<MaterialResponse> NewMaterialAsync(int amount)
+    {
+        var name = UniqueName("Material");
+        using var response = await client.PostAsJsonAsync("/Stock", new { name, brand = "Teste", price = 13.79m, amount });
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        return (await client.GetFromJsonAsync<MaterialResponse[]>("/Stock?name=" + Uri.EscapeDataString(name)))!.Single();
+    }
+
+    private async Task<MaterialResponse> StockAsync(Guid id) =>
+        (await client.GetFromJsonAsync<MaterialResponse[]>($"/Stock?id={id}"))!.Single();
+
+    private async Task<(int Amount, int Reserved)> StoredBalanceAsync(Guid id)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        return await connection.QuerySingleAsync<(int, int)>(
+            "SELECT amount, reserved_amount FROM stock WHERE id = @Id", new { Id = id });
+    }
+
+    private async Task<T> Reserve<T>(Func<IReservations, Task<T>> useCase)
+    {
+        using var scope = host.Services.CreateScope();
+        return await useCase(scope.ServiceProvider.GetRequiredService<IReservations>());
+    }
+
+    private static ReservationItems Items(ItemQuantity[]? services = null, ItemQuantity[]? materials = null) =>
+        new(Guid.NewGuid(), services ?? [], materials ?? []);
+
+    private static string UniqueName(string prefix)
+    {
+        var suffix = Guid.NewGuid().ToString("N")
+            .Select(character => char.IsDigit(character) ? (char)('g' + character - '0') : character);
+        return prefix + " " + new string(suffix.ToArray());
+    }
+
+    private static AuthenticationHeaderValue CreateToken(string role)
+    {
+        var credentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(TestHost.Key)),
+            SecurityAlgorithms.HmacSha256);
+        var token = new JwtSecurityToken(TestHost.Issuer, TestHost.Audience, [new Claim(ClaimTypes.Role, role)],
+            expires: DateTime.UtcNow.AddMinutes(30), signingCredentials: credentials);
+        return new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
+    }
+
+    private sealed class TestHost(string connection) : WebApplicationFactory<Program>
+    {
+        internal const string Key = "catalog-tests-only-key-with-at-least-32-characters";
+        internal const string Issuer = "catalog-tests";
+        internal const string Audience = "catalog-tests";
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseSetting("ConnectionStrings:DefaultConnection", connection);
+            builder.UseSetting("Jwt:Key", Key);
+            builder.UseSetting("Jwt:Issuer", Issuer);
+            builder.UseSetting("Jwt:Audience", Audience);
+        }
+    }
+}
