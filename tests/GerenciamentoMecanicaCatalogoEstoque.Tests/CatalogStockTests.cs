@@ -252,8 +252,9 @@ public sealed class CatalogStockTests
         Assert.That(current!.Materials.Single().Quantity, Is.EqualTo(2));
     }
 
-    [Test]
-    public async Task CompletionConsumesReservedQuantityOnce()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CompletionConsumesReservedQuantityOnce(bool inactivateMaterial)
     {
         var material = await NewMaterialAsync(5);
         var order = Guid.NewGuid();
@@ -261,6 +262,11 @@ public sealed class CatalogStockTests
         Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
         var lockItems = items with { OperationId = Guid.NewGuid() };
         Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        if (inactivateMaterial)
+        {
+            using var inactive = await client.DeleteAsync($"/Stock/{material.Id}");
+            Assert.That(inactive.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        }
         var operationId = Guid.NewGuid();
         var result = await Reserve(r => r.CompleteAsync(order, operationId, lockItems.OperationId));
         Assert.That(result.Reservation?.Status, Is.EqualTo(ReservationStatus.Completed));
@@ -273,6 +279,8 @@ public sealed class CatalogStockTests
     public async Task ServicesOnlyReservationCanBeLockedAndCompleted()
     {
         var service = await NewServiceAsync();
+        var unrelatedMaterial = await NewMaterialAsync(5);
+        var originalBalance = await StoredBalanceAsync(unrelatedMaterial.Id);
         var order = Guid.NewGuid();
         var items = Items([new(service.Id, 1)]);
         Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Created, Is.True);
@@ -290,6 +298,7 @@ public sealed class CatalogStockTests
                 Is.EqualTo(new ReservedService(service.Id, 1, service.Description, 1.25m, service.PricePerHour)));
             Assert.That(persisted.Materials, Is.Empty);
         });
+        Assert.That(await StoredBalanceAsync(unrelatedMaterial.Id), Is.EqualTo(originalBalance));
     }
 
     [TestCase(true, ReservationStatus.Completed)]
@@ -385,6 +394,79 @@ public sealed class CatalogStockTests
             Assert.That(exception.SqlState, Is.EqualTo(sqlState));
             Assert.That(exception.ConstraintName, Is.EqualTo(constraint));
         });
+    }
+
+
+    [TestCase(ReservationStatus.Editable, 2, 3, 5, 0)]
+    [TestCase(ReservationStatus.Completed, 3, 0, 4, 0)]
+    [TestCase(ReservationStatus.Released, 5, 0, 5, 0)]
+    public async Task FailureToRecordOperationRollsBackTheReservationAndBothBalances(
+        ReservationStatus target, int firstAvailable, int firstReserved, int secondAvailable, int secondReserved)
+    {
+        var first = await NewMaterialAsync(5);
+        var second = await NewMaterialAsync(5);
+        var orderId = Guid.NewGuid();
+        var initial = Items(materials: [new(first.Id, 2), new(second.Id, 1)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(orderId, initial))).Error, Is.Null);
+        var lockItems = initial with { OperationId = Guid.NewGuid() };
+        if (target != ReservationStatus.Editable)
+            Assert.That((await Reserve(r => r.LockAsync(orderId, lockItems))).Error, Is.Null);
+
+        var original = (await Reserve(r => r.GetAsync(orderId)))!;
+        var operationId = Guid.NewGuid();
+        var revised = Items(materials: [new(first.Id, 3)]) with { OperationId = operationId };
+        Task<ReservationResult> ApplyAsync() => target switch
+        {
+            ReservationStatus.Editable => Reserve(r => r.ReplaceAsync(orderId, revised)),
+            ReservationStatus.Completed => Reserve(r => r.CompleteAsync(orderId, operationId, lockItems.OperationId)),
+            ReservationStatus.Released => Reserve(r => r.ReleaseAsync(orderId, operationId, lockItems.OperationId)),
+            _ => throw new ArgumentOutOfRangeException(nameof(target))
+        };
+
+        // The receipt is written after the reservation and stock changes.
+        await using var initializer = new NpgsqlConnection(initializerConnectionString);
+        await initializer.ExecuteAsync($"""
+            ALTER TABLE public.order_reservation_operations
+            ADD CONSTRAINT reject_test_reservation_operation
+            CHECK (order_id <> '{orderId:D}'::uuid OR operation_id <> '{operationId:D}'::uuid)
+            """);
+        const string receipt = """
+            SELECT COUNT(*) FROM public.order_reservation_operations
+            WHERE order_id = @OrderId AND operation_id = @OperationId
+            """;
+        var key = new { OrderId = orderId, OperationId = operationId };
+
+        try
+        {
+            var error = Assert.ThrowsAsync<PostgresException>(async () => await ApplyAsync())!;
+            Assert.That(error.SqlState, Is.EqualTo(PostgresErrorCodes.CheckViolation));
+            Assert.That(error.ConstraintName, Is.EqualTo("reject_test_reservation_operation"));
+
+            var recovered = (await Reserve(r => r.GetAsync(orderId)))!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(recovered.Status, Is.EqualTo(original.Status));
+                Assert.That(recovered.LockOperationId, Is.EqualTo(original.LockOperationId));
+                Assert.That(recovered.Materials, Is.EqualTo(original.Materials));
+            });
+            Assert.That(await StoredBalanceAsync(first.Id), Is.EqualTo((3, 2)));
+            Assert.That(await StoredBalanceAsync(second.Id), Is.EqualTo((4, 1)));
+            Assert.That(await initializer.ExecuteScalarAsync<long>(receipt, key), Is.Zero);
+        }
+        finally
+        {
+            await initializer.ExecuteAsync("""
+                ALTER TABLE public.order_reservation_operations DROP CONSTRAINT reject_test_reservation_operation
+                """);
+        }
+
+        var retried = await ApplyAsync();
+        var replayed = await ApplyAsync();
+        Assert.That(retried.Reservation?.Status, Is.EqualTo(target));
+        Assert.That(replayed.Reservation?.Materials, Is.EqualTo(retried.Reservation?.Materials));
+        Assert.That(await StoredBalanceAsync(first.Id), Is.EqualTo((firstAvailable, firstReserved)));
+        Assert.That(await StoredBalanceAsync(second.Id), Is.EqualTo((secondAvailable, secondReserved)));
+        Assert.That(await initializer.ExecuteScalarAsync<long>(receipt, key), Is.EqualTo(1L));
     }
 
     [Test]
