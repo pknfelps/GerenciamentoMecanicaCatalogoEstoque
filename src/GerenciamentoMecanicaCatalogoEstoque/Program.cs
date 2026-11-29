@@ -1,3 +1,4 @@
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
 using GerenciamentoMecanicaCatalogoEstoque.Application;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
@@ -43,7 +44,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         ClockSkew = TimeSpan.Zero
     };
 });
-builder.Services.AddAuthorization();
+builder.Services.AddWorkloadAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
 builder.Services.AddSingleton(TimeProvider.System);
