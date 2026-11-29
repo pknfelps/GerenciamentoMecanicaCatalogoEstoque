@@ -33,6 +33,23 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     public Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
         FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Completed, "complete");
 
+    public Task<ReservationResult> ApplySignalAsync(ReservationSignal signal)
+    {
+        if (signal.QuoteVersion <= 0)
+            return Task.FromResult(ReservationResult.Rejected(signal.OrderId, signal.MessageId,
+                new(400, "INVALID_QUOTE_VERSION", "Informe a versão positiva do orçamento.")));
+
+        var (target, operation, messageType) = signal.Kind switch
+        {
+            ReservationSignalKind.Release => (ReservationStatus.Released, "release", "ReservationReleased"),
+            ReservationSignalKind.Reopen => (ReservationStatus.Editable, "reopen", "ReservationReopened"),
+            ReservationSignalKind.Complete => (ReservationStatus.Completed, "complete", "ReservationCompleted"),
+            _ => throw new ArgumentOutOfRangeException(nameof(signal))
+        };
+        return FinishAsync(signal.OrderId, signal.MessageId, signal.LockOperationId, target, operation,
+            new Confirmation(signal.QuoteVersion, messageType));
+    }
+
     private Task<ReservationResult> ExecuteItemsAsync(Guid orderId, ReservationItems items, string type,
         Func<Guid, Reservation?, ReservationItems, Task<ReservationResult>> apply)
     {
@@ -52,7 +69,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     }
 
     private Task<ReservationResult> ExecuteAsync(Guid orderId, Guid operationId, string type, string request,
-        Func<Reservation?, Task<ReservationResult>> apply) =>
+        Func<Reservation?, Task<ReservationResult>> apply, bool recordRejections = true) =>
         transactions.ExecuteInTransaction(async () =>
         {
             await store.LockOrderAsync(orderId);
@@ -68,7 +85,8 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
 
             var current = await store.GetAsync(orderId, forUpdate: true);
             var result = await apply(current);
-            await store.RecordOperationAsync(type, request, result);
+            if (result.Error is null || recordRejections)
+                await store.RecordOperationAsync(type, request, result);
             return result;
         });
 
@@ -157,13 +175,16 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     }
 
     private Task<ReservationResult> FinishAsync(Guid orderId, Guid operationId, Guid lockOperationId,
-        ReservationStatus target, string type)
+        ReservationStatus target, string type, Confirmation? confirmation = null)
     {
         if (orderId == Guid.Empty || operationId == Guid.Empty || lockOperationId == Guid.Empty)
             return Task.FromResult(ReservationResult.Rejected(orderId, operationId,
                 new(400, "INVALID_RESERVATION_OPERATION", "Informe os identificadores da OS, operação e bloqueio.")));
 
-        return ExecuteAsync(orderId, operationId, type, lockOperationId.ToString("D"), async current =>
+        var request = confirmation is null
+            ? lockOperationId.ToString("D")
+            : FormattableString.Invariant($"{lockOperationId:D}:{confirmation.QuoteVersion}");
+        return ExecuteAsync(orderId, operationId, type, request, async current =>
         {
             if (current is null)
                 return ReservationResult.Rejected(orderId, operationId, MissingReservation);
@@ -190,9 +211,14 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
                 LockOperationId = target == ReservationStatus.Editable ? null : lockOperationId
             };
             await store.SaveAsync(updated, replaceItems: false);
+            if (confirmation is not null)
+                await store.RecordConfirmationAsync(orderId, lockOperationId, confirmation.QuoteVersion,
+                    confirmation.MessageType);
             return ReservationResult.Accepted(updated, operationId);
-        });
+        }, recordRejections: confirmation is null);
     }
+
+    private sealed record Confirmation(int QuoteVersion, string MessageType);
 
     private static bool ValidItems(IReadOnlyList<ItemQuantity>? items) =>
         items is not null && items.All(item => item is not null && item.Id != Guid.Empty && item.Quantity > 0) &&

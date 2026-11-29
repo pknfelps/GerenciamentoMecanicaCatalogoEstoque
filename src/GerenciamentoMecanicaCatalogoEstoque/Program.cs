@@ -1,4 +1,5 @@
 using GerenciamentoMecanicaCatalogoEstoque.Application;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Persistence.PostgreSql.HealthChecks;
@@ -12,8 +13,14 @@ using System.Data;
 using System.Text;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
-var builder = WebApplication.CreateBuilder(args);
+var resumeOutbox = args is ["--resume-outbox", ..];
+var builder = WebApplication.CreateBuilder(resumeOutbox ? [] : args);
 var configuration = builder.Configuration;
+if (resumeOutbox)
+{
+    Environment.ExitCode = await OutboxRegistration.ResumeAsync(args, configuration);
+    return;
+}
 var connection = configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
 var issuer = configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer not configured.");
@@ -39,6 +46,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddOutbox(configuration);
 builder.Services.AddScoped<IDbConnection>(provider => provider.GetRequiredService<NpgsqlDataSource>().OpenConnection());
 builder.Services.AddScoped<DbTransactionContext>();
 builder.Services.AddScoped<ITransactionManager, TransactionManager>();

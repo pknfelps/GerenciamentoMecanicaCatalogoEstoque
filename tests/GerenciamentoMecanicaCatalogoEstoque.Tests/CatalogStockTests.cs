@@ -4,10 +4,12 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using Dapper;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Catalog;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Stock;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -514,6 +516,82 @@ public sealed class CatalogStockTests
         Assert.That((await Reserve(r => r.ReplaceAsync(order, repeated))).Error?.StatusCode, Is.EqualTo(400));
         Assert.That((await Reserve(r => r.ReplaceAsync(order, Items()))).Created, Is.True);
         Assert.That((await Reserve(r => r.LockAsync(order, Items()))).Error?.StatusCode, Is.EqualTo(409));
+    }
+
+    [TestCase(ReservationSignalKind.Complete, ReservationStatus.Completed, "ReservationCompleted", 3, 0)]
+    [TestCase(ReservationSignalKind.Release, ReservationStatus.Released, "ReservationReleased", 5, 0)]
+    [TestCase(ReservationSignalKind.Reopen, ReservationStatus.Editable, "ReservationReopened", 3, 2)]
+    public async Task IncomingSignalCommitsMovementOperationAndConfirmationTogether(ReservationSignalKind kind,
+        ReservationStatus expectedStatus, string expectedType, int available, int reserved)
+    {
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+
+        var (incomingType, timestampField) = kind switch
+        {
+            ReservationSignalKind.Complete => ("RepairCompleted", "completed_at"),
+            ReservationSignalKind.Release => ("QuoteRejected", "decided_at"),
+            ReservationSignalKind.Reopen => ("QuoteChangesRequested", "decided_at"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var body = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["message_id"] = Guid.NewGuid(),
+            ["message_type"] = incomingType,
+            ["schema_version"] = 1,
+            ["order_id"] = order,
+            ["quote_version"] = 2,
+            ["lock_operation_id"] = lockItems.OperationId,
+            [timestampField] = DateTimeOffset.UtcNow
+        });
+        var signal = ReservationSqsMessage.Read(body).ToSignal();
+        Assert.That(signal.Kind, Is.EqualTo(kind));
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        await database.ExecuteAsync(
+            $"ALTER TABLE reservation_outbox ADD CONSTRAINT reject_test_reservation CHECK (order_id <> '{order:D}'::uuid)");
+        try
+        {
+            var error = Assert.ThrowsAsync<PostgresException>(async () => await Reserve(r => r.ApplySignalAsync(signal)))!;
+            Assert.That(error.ConstraintName, Is.EqualTo("reject_test_reservation"));
+            Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 2)));
+            Assert.That((await Reserve(r => r.GetAsync(order)))?.Status, Is.EqualTo(ReservationStatus.Locked));
+            Assert.That(await database.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+                new { Order = order, signal.MessageId }), Is.Zero);
+            Assert.That(await database.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.Zero);
+        }
+        finally
+        {
+            await database.ExecuteAsync("ALTER TABLE reservation_outbox DROP CONSTRAINT reject_test_reservation");
+        }
+
+        var result = await Reserve(r => r.ApplySignalAsync(signal));
+        Assert.That(result.Reservation?.Status, Is.EqualTo(expectedStatus));
+        Assert.That((await Reserve(r => r.ApplySignalAsync(signal))).Error, Is.Null);
+        Assert.That((await Reserve(r => r.ApplySignalAsync(signal with { QuoteVersion = 3 }))).Error?.StatusCode, Is.EqualTo(409));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
+        Assert.That(await database.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+            new { Order = order, signal.MessageId }), Is.EqualTo(1));
+        var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
+            "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+        using var payload = JsonDocument.Parse(confirmation.Payload);
+        var json = payload.RootElement;
+        Assert.Multiple(() =>
+        {
+            Assert.That(json.GetProperty("message_id").GetGuid(), Is.EqualTo(confirmation.Id));
+            Assert.That(confirmation.Id, Is.Not.EqualTo(signal.MessageId));
+            Assert.That(json.GetProperty("message_type").GetString(), Is.EqualTo(expectedType));
+            Assert.That(json.GetProperty("schema_version").GetInt32(), Is.EqualTo(1));
+            Assert.That(json.GetProperty("quote_version").GetInt32(), Is.EqualTo(signal.QuoteVersion));
+            Assert.That(json.GetProperty("order_id").GetGuid(), Is.EqualTo(order));
+            Assert.That(json.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(signal.LockOperationId));
+        });
     }
 
     private async Task<ServiceResponse> NewServiceAsync()

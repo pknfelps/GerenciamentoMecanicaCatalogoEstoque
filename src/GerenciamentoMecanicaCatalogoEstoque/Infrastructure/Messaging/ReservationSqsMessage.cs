@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 
@@ -9,6 +10,14 @@ public sealed record ReservationSqsMessage(SqsMessageEnvelope Envelope, Reservat
 {
     public static ReservationSqsMessage Read(string body) =>
         SqsContract.Read<ReservationSqsMessage>(body, version => version == 1 ? ReadV1 : null);
+
+    public ReservationSignal ToSignal() => new(Envelope.MessageId, Envelope.OrderId, Action switch
+    {
+        ReservationSqsAction.Release => ReservationSignalKind.Release,
+        ReservationSqsAction.Reopen => ReservationSignalKind.Reopen,
+        ReservationSqsAction.Complete => ReservationSignalKind.Complete,
+        _ => throw new ArgumentOutOfRangeException(nameof(Action))
+    }, QuoteVersion, LockOperationId);
 
     private static ReservationSqsMessage ReadV1(SqsMessageEnvelope envelope, JsonElement payload)
     {

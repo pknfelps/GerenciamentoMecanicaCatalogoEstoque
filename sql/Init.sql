@@ -64,6 +64,24 @@ CREATE TABLE order_reservation_operations (
     PRIMARY KEY (order_id, operation_id)
 );
 
+-- Reservation confirmations are committed with the movement and processed operation.
+CREATE TABLE reservation_outbox (
+    message_id   UUID PRIMARY KEY,
+    order_id     UUID NOT NULL REFERENCES order_reservations (order_id),
+    message_type VARCHAR(30) NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    payload      JSONB NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+    attempt_count INT NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 5),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at TIMESTAMPTZ,
+    last_error   TEXT,
+    CHECK ((status = 'PUBLISHED') = (published_at IS NOT NULL))
+);
+
+CREATE INDEX ix_reservation_outbox_pending ON reservation_outbox (next_attempt_at, created_at, message_id)
+    WHERE status = 'PENDING';
+
 INSERT INTO stock (id, name, brand, price, amount, reserved_amount)
 VALUES ('b03ae302-a3dc-40ba-a7ce-2430a7f0ee5d', 'Óleo de motor', 'Lubrax', 10.99, 10, 0);
 

@@ -29,3 +29,17 @@ A publicação das rotas internas e a integração com OS e Pagamento por HTTP e
 ## Testes
 
 Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL 16.15 descartável. Para usar PostgreSQL local, aponte `CATALOG_STOCK_TEST_DB_CONNECTION` para a conexão de inicialização de um database **vazio e descartável**. Defina também `CATALOG_STOCK_TEST_APP_DB_CONNECTION` para exercitar o papel de aplicação provisionado nesse database.
+
+## Publicador da outbox
+
+Ative o publicador com `Outbox__Enabled=true`, configure `Outbox__Region` e informe os nomes das filas em `Outbox__QueueNames__ReservationReleased`, `Outbox__QueueNames__ReservationReopened`, `Outbox__QueueNames__ReservationCompleted`. O processo usa as credenciais AWS do workload.
+
+O publicador confirma cada registro após a resposta do SQS. As cinco tentativas usam o mesmo `message_id`, com intervalos de um, dois, quatro e oito segundos após falhas. Ao esgotar as tentativas, o registro guarda o motivo em `last_error` e fica em `FAILED`.
+
+Com a conexão do papel de aplicação configurada, retome um registro `FAILED` por UUID. O comando reagenda o mesmo registro para o publicador.
+
+~~~bash
+dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque --no-launch-profile -- --resume-outbox <message-id>
+~~~
+
+Os testes de integração com AWS Emulator usam `SAGA_SQS_TEST_MANIFEST` com o caminho do `endpoints.json` gerado pelo perfil local da Saga em Infraestrutura.

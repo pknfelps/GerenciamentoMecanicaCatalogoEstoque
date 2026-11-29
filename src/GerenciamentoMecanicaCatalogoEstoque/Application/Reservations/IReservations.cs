@@ -8,7 +8,13 @@ public interface IReservations
     Task<ReservationResult> ReopenAsync(Guid orderId, Guid operationId, Guid lockOperationId);
     Task<ReservationResult> ReleaseAsync(Guid orderId, Guid operationId, Guid lockOperationId);
     Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId);
+    Task<ReservationResult> ApplySignalAsync(ReservationSignal signal);
 }
+
+public enum ReservationSignalKind { Release, Reopen, Complete }
+
+public sealed record ReservationSignal(Guid MessageId, Guid OrderId, ReservationSignalKind Kind,
+    int QuoteVersion, Guid LockOperationId);
 
 public sealed record ItemQuantity(Guid Id, int Quantity);
 
