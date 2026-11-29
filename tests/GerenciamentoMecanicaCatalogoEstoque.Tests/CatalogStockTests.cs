@@ -23,6 +23,7 @@ public sealed class CatalogStockTests
     private PostgreSqlContainer? postgres;
     private TestHost host = null!;
     private HttpClient client = null!;
+    private string initializerConnectionString = null!;
     private string connectionString = null!;
 
     [OneTimeSetUp]
@@ -31,19 +32,42 @@ public sealed class CatalogStockTests
         var externalConnection = Environment.GetEnvironmentVariable("CATALOG_STOCK_TEST_DB_CONNECTION");
         if (string.IsNullOrWhiteSpace(externalConnection))
         {
-            postgres = new PostgreSqlBuilder("postgres:16").WithDatabase("catalog_stock_tests").Build();
+            postgres = new PostgreSqlBuilder("postgres:16.15").WithDatabase("catalog_stock_tests").Build();
             await postgres.StartAsync();
-            connectionString = postgres.GetConnectionString();
+            initializerConnectionString = postgres.GetConnectionString();
         }
         else
-            connectionString = externalConnection;
+            initializerConnectionString = externalConnection;
 
-        await using var connection = new NpgsqlConnection(connectionString);
+        await using var connection = new NpgsqlConnection(initializerConnectionString);
         await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
         var count = await connection.ExecuteScalarAsync<long>(
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'");
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'", transaction: transaction);
         Assert.That(count, Is.Zero, "Use um database PostgreSQL descartável e vazio.");
-        await connection.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Init.sql")));
+        await connection.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Init.sql")),
+            transaction: transaction);
+
+        var applicationConnection = Environment.GetEnvironmentVariable("CATALOG_STOCK_TEST_APP_DB_CONNECTION");
+        if (postgres is not null)
+        {
+            await connection.ExecuteAsync("CREATE ROLE mecanica_catalogo_estoque_app NOLOGIN;", transaction: transaction);
+            applicationConnection = new NpgsqlConnectionStringBuilder(initializerConnectionString)
+            {
+                Options = "-c role=mecanica_catalogo_estoque_app"
+            }.ConnectionString;
+        }
+
+        connectionString = initializerConnectionString;
+        if (!string.IsNullOrWhiteSpace(applicationConnection))
+        {
+            await connection.ExecuteAsync(
+                await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "GrantApplicationAccess.sql")),
+                transaction: transaction);
+            connectionString = applicationConnection;
+        }
+
+        await transaction.CommitAsync();
         host = new TestHost(connectionString);
         client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = CreateToken("Mechanic");
@@ -228,8 +252,9 @@ public sealed class CatalogStockTests
         Assert.That(current!.Materials.Single().Quantity, Is.EqualTo(2));
     }
 
-    [Test]
-    public async Task CompletionConsumesReservedQuantityOnce()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CompletionConsumesReservedQuantityOnce(bool inactivateMaterial)
     {
         var material = await NewMaterialAsync(5);
         var order = Guid.NewGuid();
@@ -237,6 +262,11 @@ public sealed class CatalogStockTests
         Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
         var lockItems = items with { OperationId = Guid.NewGuid() };
         Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        if (inactivateMaterial)
+        {
+            using var inactive = await client.DeleteAsync($"/Stock/{material.Id}");
+            Assert.That(inactive.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+        }
         var operationId = Guid.NewGuid();
         var result = await Reserve(r => r.CompleteAsync(order, operationId, lockItems.OperationId));
         Assert.That(result.Reservation?.Status, Is.EqualTo(ReservationStatus.Completed));
@@ -249,6 +279,8 @@ public sealed class CatalogStockTests
     public async Task ServicesOnlyReservationCanBeLockedAndCompleted()
     {
         var service = await NewServiceAsync();
+        var unrelatedMaterial = await NewMaterialAsync(5);
+        var originalBalance = await StoredBalanceAsync(unrelatedMaterial.Id);
         var order = Guid.NewGuid();
         var items = Items([new(service.Id, 1)]);
         Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Created, Is.True);
@@ -256,7 +288,185 @@ public sealed class CatalogStockTests
         Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
         var result = await Reserve(r => r.CompleteAsync(order, Guid.NewGuid(), lockItems.OperationId));
         Assert.That(result.Reservation?.Status, Is.EqualTo(ReservationStatus.Completed));
-        Assert.That(result.Reservation?.Materials, Is.Empty);
+
+        var persisted = (await Reserve(r => r.GetAsync(order)))!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(persisted.OrderId, Is.EqualTo(order));
+            Assert.That(persisted.Status, Is.EqualTo(ReservationStatus.Completed));
+            Assert.That(persisted.Services.Single(),
+                Is.EqualTo(new ReservedService(service.Id, 1, service.Description, 1.25m, service.PricePerHour)));
+            Assert.That(persisted.Materials, Is.Empty);
+        });
+        Assert.That(await StoredBalanceAsync(unrelatedMaterial.Id), Is.EqualTo(originalBalance));
+    }
+
+    [TestCase(true, ReservationStatus.Completed)]
+    [TestCase(false, ReservationStatus.Released)]
+    public async Task TerminalReservationsKeepBothReferencesAndTheirOriginalPrices(bool consume, ReservationStatus expected)
+    {
+        var service = await NewServiceAsync();
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items([new(service.Id, 1)], [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Created, Is.True);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        var finishId = Guid.NewGuid();
+        var result = consume
+            ? await Reserve(r => r.CompleteAsync(order, finishId, lockItems.OperationId))
+            : await Reserve(r => r.ReleaseAsync(order, finishId, lockItems.OperationId));
+        Assert.That(result.Reservation?.Status, Is.EqualTo(expected));
+
+        var persisted = (await Reserve(r => r.GetAsync(order)))!;
+        Assert.That(persisted.Status, Is.EqualTo(expected));
+        Assert.That(persisted.Services.Single(),
+            Is.EqualTo(new ReservedService(service.Id, 1, service.Description, 1.25m, service.PricePerHour)));
+        Assert.That(persisted.Materials.Single(),
+            Is.EqualTo(new ReservedMaterial(material.Id, 2, material.Name, material.Brand, material.Price)));
+
+        await using var initializer = new NpgsqlConnection(initializerConnectionString);
+        var serviceDelete = Assert.ThrowsAsync<PostgresException>(async () =>
+            await initializer.ExecuteAsync("DELETE FROM public.catalog WHERE id = @Id", new { service.Id }))!;
+        var materialDelete = Assert.ThrowsAsync<PostgresException>(async () =>
+            await initializer.ExecuteAsync("DELETE FROM public.stock WHERE id = @Id", new { material.Id }))!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(serviceDelete.SqlState, Is.EqualTo(PostgresErrorCodes.ForeignKeyViolation));
+            Assert.That(serviceDelete.ConstraintName, Is.EqualTo("order_reservation_services_service_id_fkey"));
+            Assert.That(materialDelete.SqlState, Is.EqualTo(PostgresErrorCodes.ForeignKeyViolation));
+            Assert.That(materialDelete.ConstraintName, Is.EqualTo("order_reservation_materials_material_id_fkey"));
+        });
+    }
+
+    [TestCase("""
+        INSERT INTO public.order_reservations (order_id, status) VALUES (@OrderId, 'EDITABLE')
+        """, PostgresErrorCodes.UniqueViolation, "order_reservations_pkey")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_services
+        SELECT * FROM public.order_reservation_services WHERE order_id = @OrderId
+        """, PostgresErrorCodes.UniqueViolation, "order_reservation_services_pkey")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_materials
+        SELECT * FROM public.order_reservation_materials WHERE order_id = @OrderId
+        """, PostgresErrorCodes.UniqueViolation, "order_reservation_materials_pkey")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_services (order_id, service_id, quantity, description, hours, price_per_hour)
+        SELECT @EmptyOrderId, service_id, 0, description, hours, price_per_hour
+        FROM public.order_reservation_services WHERE order_id = @OrderId
+        """, PostgresErrorCodes.CheckViolation, "order_reservation_services_quantity_check")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_materials (order_id, material_id, quantity, name, brand, unit_price)
+        SELECT @EmptyOrderId, material_id, -1, name, brand, unit_price
+        FROM public.order_reservation_materials WHERE order_id = @OrderId
+        """, PostgresErrorCodes.CheckViolation, "order_reservation_materials_quantity_check")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_services (order_id, service_id, quantity, description, hours, price_per_hour)
+        SELECT @EmptyOrderId, service_id, quantity, description, 'Infinity'::NUMERIC, price_per_hour
+        FROM public.order_reservation_services WHERE order_id = @OrderId
+        """, PostgresErrorCodes.CheckViolation, "order_reservation_services_hours_check")]
+    [TestCase("""
+        INSERT INTO public.order_reservation_materials (order_id, material_id, quantity, name, brand, unit_price)
+        SELECT @EmptyOrderId, material_id, quantity, name, brand, 'NaN'::NUMERIC
+        FROM public.order_reservation_materials WHERE order_id = @OrderId
+        """, PostgresErrorCodes.CheckViolation, "order_reservation_materials_unit_price_check")]
+    public async Task ReservationConstraintsRejectInvalidRows(string sql, string sqlState, string constraint)
+    {
+        var ids = new { OrderId = Guid.NewGuid(), EmptyOrderId = Guid.NewGuid() };
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await connection.ExecuteAsync("""
+            INSERT INTO public.order_reservations (order_id, status)
+            VALUES (@OrderId, 'EDITABLE'), (@EmptyOrderId, 'EDITABLE');
+            INSERT INTO public.order_reservation_services (order_id, service_id, quantity, description, hours, price_per_hour)
+            SELECT @OrderId, id, 1, description, hours::NUMERIC, price_per_hour
+            FROM public.catalog WHERE id = '8dcc551f-5c3a-4746-8f51-a18be6107a2f';
+            INSERT INTO public.order_reservation_materials (order_id, material_id, quantity, name, brand, unit_price)
+            SELECT @OrderId, id, 1, name, brand, price
+            FROM public.stock WHERE id = 'b03ae302-a3dc-40ba-a7ce-2430a7f0ee5d';
+            """, ids, transaction);
+
+        var exception = Assert.ThrowsAsync<PostgresException>(async () =>
+            await connection.ExecuteAsync(sql, ids, transaction))!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.SqlState, Is.EqualTo(sqlState));
+            Assert.That(exception.ConstraintName, Is.EqualTo(constraint));
+        });
+    }
+
+
+    [TestCase(ReservationStatus.Editable, 2, 3, 5, 0)]
+    [TestCase(ReservationStatus.Completed, 3, 0, 4, 0)]
+    [TestCase(ReservationStatus.Released, 5, 0, 5, 0)]
+    public async Task FailureToRecordOperationRollsBackTheReservationAndBothBalances(
+        ReservationStatus target, int firstAvailable, int firstReserved, int secondAvailable, int secondReserved)
+    {
+        var first = await NewMaterialAsync(5);
+        var second = await NewMaterialAsync(5);
+        var orderId = Guid.NewGuid();
+        var initial = Items(materials: [new(first.Id, 2), new(second.Id, 1)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(orderId, initial))).Error, Is.Null);
+        var lockItems = initial with { OperationId = Guid.NewGuid() };
+        if (target != ReservationStatus.Editable)
+            Assert.That((await Reserve(r => r.LockAsync(orderId, lockItems))).Error, Is.Null);
+
+        var original = (await Reserve(r => r.GetAsync(orderId)))!;
+        var operationId = Guid.NewGuid();
+        var revised = Items(materials: [new(first.Id, 3)]) with { OperationId = operationId };
+        Task<ReservationResult> ApplyAsync() => target switch
+        {
+            ReservationStatus.Editable => Reserve(r => r.ReplaceAsync(orderId, revised)),
+            ReservationStatus.Completed => Reserve(r => r.CompleteAsync(orderId, operationId, lockItems.OperationId)),
+            ReservationStatus.Released => Reserve(r => r.ReleaseAsync(orderId, operationId, lockItems.OperationId)),
+            _ => throw new ArgumentOutOfRangeException(nameof(target))
+        };
+
+        // The receipt is written after the reservation and stock changes.
+        await using var initializer = new NpgsqlConnection(initializerConnectionString);
+        await initializer.ExecuteAsync($"""
+            ALTER TABLE public.order_reservation_operations
+            ADD CONSTRAINT reject_test_reservation_operation
+            CHECK (order_id <> '{orderId:D}'::uuid OR operation_id <> '{operationId:D}'::uuid)
+            """);
+        const string receipt = """
+            SELECT COUNT(*) FROM public.order_reservation_operations
+            WHERE order_id = @OrderId AND operation_id = @OperationId
+            """;
+        var key = new { OrderId = orderId, OperationId = operationId };
+
+        try
+        {
+            var error = Assert.ThrowsAsync<PostgresException>(async () => await ApplyAsync())!;
+            Assert.That(error.SqlState, Is.EqualTo(PostgresErrorCodes.CheckViolation));
+            Assert.That(error.ConstraintName, Is.EqualTo("reject_test_reservation_operation"));
+
+            var recovered = (await Reserve(r => r.GetAsync(orderId)))!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(recovered.Status, Is.EqualTo(original.Status));
+                Assert.That(recovered.LockOperationId, Is.EqualTo(original.LockOperationId));
+                Assert.That(recovered.Materials, Is.EqualTo(original.Materials));
+            });
+            Assert.That(await StoredBalanceAsync(first.Id), Is.EqualTo((3, 2)));
+            Assert.That(await StoredBalanceAsync(second.Id), Is.EqualTo((4, 1)));
+            Assert.That(await initializer.ExecuteScalarAsync<long>(receipt, key), Is.Zero);
+        }
+        finally
+        {
+            await initializer.ExecuteAsync("""
+                ALTER TABLE public.order_reservation_operations DROP CONSTRAINT reject_test_reservation_operation
+                """);
+        }
+
+        var retried = await ApplyAsync();
+        var replayed = await ApplyAsync();
+        Assert.That(retried.Reservation?.Status, Is.EqualTo(target));
+        Assert.That(replayed.Reservation?.Materials, Is.EqualTo(retried.Reservation?.Materials));
+        Assert.That(await StoredBalanceAsync(first.Id), Is.EqualTo((firstAvailable, firstReserved)));
+        Assert.That(await StoredBalanceAsync(second.Id), Is.EqualTo((secondAvailable, secondReserved)));
+        Assert.That(await initializer.ExecuteScalarAsync<long>(receipt, key), Is.EqualTo(1L));
     }
 
     [Test]

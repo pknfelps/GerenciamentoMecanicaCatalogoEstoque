@@ -4,8 +4,16 @@ Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catál
 
 ## Execução local
 
-1. Crie um database PostgreSQL vazio e aplique `sql/Init.sql` com `psql -v ON_ERROR_STOP=1`. O script cria o esquema e inclui os registros educacionais de catálogo e estoque.
-2. Configure `ConnectionStrings__DefaultConnection`, `Jwt__Issuer`, `Jwt__Audience` e `Jwt__Key` com os valores do ambiente. O serviço valida os tokens HS256 da AuthFunction nas rotas operacionais nesta etapa.
+1. Em um database vazio com os papéis provisionados, aplique o esquema, a carga educacional e os grants na mesma transação.
+
+   ~~~bash
+   psql -X --set=ON_ERROR_STOP=on --single-transaction --dbname=mecanica_catalogo_estoque \
+     --username=mecanica_catalogo_estoque_init --file=sql/Init.sql --file=sql/GrantApplicationAccess.sql
+   ~~~
+
+   Para desenvolvimento com um único usuário local, aplique `sql/Init.sql` na transação como proprietário do database.
+
+2. Configure `ConnectionStrings__DefaultConnection` com o papel `mecanica_catalogo_estoque_app` e `Jwt__Issuer`, `Jwt__Audience` e `Jwt__Key` com os valores do ambiente. O serviço valida os tokens HS256 da AuthFunction nas rotas operacionais nesta etapa.
 3. Execute `dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque` com o SDK .NET 10. Os endpoints `/health/live` e `/health/ready` verificam o processo e a conexão com o PostgreSQL, respectivamente.
 
 As operações de `/Catalog` e `/Stock` usam o perfil `Mechanic` e preservam as rotas e formatos da API. As operações `DELETE` inativam os cadastros e os removem das consultas operacionais. Itens inativos podem permanecer em reservas existentes e ficam indisponíveis para inclusões e aumentos.
@@ -20,4 +28,4 @@ A publicação das rotas internas e a integração com OS e Pagamento por HTTP e
 
 ## Testes
 
-Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL descartável. Como alternativa, configure `CATALOG_STOCK_TEST_DB_CONNECTION` com a string de conexão de um database **vazio e descartável**. A suíte aplica o SQL de inicialização nesse database.
+Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL 16.15 descartável. Para usar PostgreSQL local, aponte `CATALOG_STOCK_TEST_DB_CONNECTION` para a conexão de inicialização de um database **vazio e descartável**. Defina também `CATALOG_STOCK_TEST_APP_DB_CONNECTION` para exercitar o papel de aplicação provisionado nesse database.
