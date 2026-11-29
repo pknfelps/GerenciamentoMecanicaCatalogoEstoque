@@ -189,7 +189,11 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
             if (current is null)
                 return ReservationResult.Rejected(orderId, operationId, MissingReservation);
             if (current.Status != ReservationStatus.Locked || current.LockOperationId != lockOperationId)
+            {
+                if (confirmation is not null && await WasLockedAsync(orderId, lockOperationId))
+                    return ReservationResult.Accepted(current, operationId);
                 return ReservationResult.Rejected(orderId, operationId, StaleLock);
+            }
 
             if (target != ReservationStatus.Editable)
             {
@@ -216,6 +220,13 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
                     confirmation.MessageType);
             return ReservationResult.Accepted(updated, operationId);
         }, recordRejections: confirmation is null);
+    }
+
+    private async Task<bool> WasLockedAsync(Guid orderId, Guid lockOperationId)
+    {
+        var operation = await store.FindOperationAsync(orderId, lockOperationId);
+        return operation is { Type: "lock" } &&
+            JsonSerializer.Deserialize<ReservationResult>(operation.Result)?.Reservation?.Status == ReservationStatus.Locked;
     }
 
     private sealed record Confirmation(int QuoteVersion, string MessageType);

@@ -13,6 +13,7 @@ using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -594,6 +595,50 @@ public sealed class CatalogStockTests
         });
     }
 
+    [Test, Category("AwsEmulator")]
+    public async Task InboxCompletesAReorderedRepairAndPreservesTheSameStockMovementOnRedrive()
+    {
+        await using var transport = await SagaInboxTransport.OpenAsync("catalogo-estoque");
+        using var inbox = new SqsInbox(transport.Client, new("local-catalog-stock"),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqsInbox>.Instance);
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        var messageId = Guid.NewGuid();
+
+        string Event(Guid id) => JsonSerializer.Serialize(new
+        {
+            message_id = id, message_type = "RepairCompleted", schema_version = 1, order_id = order,
+            quote_version = 1, lock_operation_id = lockItems.OperationId, completed_at = DateTimeOffset.UtcNow
+        });
+
+        var body = Event(messageId);
+        Task<bool> Poll() => inbox.PollOnceAsync(transport.QueueUrl, 1, default);
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        async Task<long> Confirmations() => await database.ExecuteScalarAsync<long>(
+            "SELECT count(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+
+        await transport.SendAsync(body);
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Confirmations(), Is.Zero);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 2)));
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Poll(), Is.False);
+        Assert.That(await Confirmations(), Is.EqualTo(1));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 0)));
+
+        await transport.SendAsync(Event(Guid.NewGuid()));
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Poll(), Is.False);
+        await transport.VerifyRedriveAsync(body, messageId, Poll);
+        Assert.That(await Confirmations(), Is.EqualTo(1));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 0)));
+        Assert.That((await Reserve(r => r.GetAsync(order)))?.Status, Is.EqualTo(ReservationStatus.Completed));
+    }
+
     private async Task<ServiceResponse> NewServiceAsync()
     {
         var description = UniqueName("Serviço");
@@ -657,6 +702,7 @@ public sealed class CatalogStockTests
             builder.UseSetting("Jwt:Key", Key);
             builder.UseSetting("Jwt:Issuer", Issuer);
             builder.UseSetting("Jwt:Audience", Audience);
+            builder.ConfigureServices(services => services.AddScoped<IInboxHandler, ReservationInboxHandler>());
         }
     }
 }

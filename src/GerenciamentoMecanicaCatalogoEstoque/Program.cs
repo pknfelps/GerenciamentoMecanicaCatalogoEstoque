@@ -48,6 +48,7 @@ builder.Services.AddControllers();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOutbox(configuration);
+builder.Services.AddInbox(configuration);
 builder.Services.AddScoped<IDbConnection>(provider => provider.GetRequiredService<NpgsqlDataSource>().OpenConnection());
 builder.Services.AddScoped<DbTransactionContext>();
 builder.Services.AddScoped<ITransactionManager, TransactionManager>();
