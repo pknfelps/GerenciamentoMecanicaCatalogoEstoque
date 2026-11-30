@@ -172,6 +172,44 @@ public sealed partial class CatalogStockTests
         await ExpectProblemAsync(invalidId, HttpStatusCode.BadRequest, "INVALID_ORDER_ID");
     }
 
+    [Test]
+    public async Task ReservationHttpAcceptsAServiceOnlyLockAndRejectsAnEmptyOne()
+    {
+        var orderId = Guid.NewGuid();
+        var path = $"/internal/reservations/{orderId:D}";
+        var service = await NewServiceAsync();
+        using var orders = ServiceClient("os");
+        using var payment = ServiceClient("pagamento");
+        var empty = new { operation_id = Guid.NewGuid(), services = Array.Empty<object>(), materials = Array.Empty<object>() };
+
+        using var created = await orders.PutAsJsonAsync(path, empty);
+        Assert.That(created.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        using var rejected = await orders.PostAsJsonAsync(path + "/lock",
+            new { operation_id = Guid.NewGuid(), empty.services, empty.materials });
+        await ExpectProblemAsync(rejected, HttpStatusCode.Conflict, "RESERVATION_ITEMS_MISMATCH");
+
+        var services = new[] { new { service_id = service.Id, quantity = 2 } };
+        using var adjusted = await orders.PutAsJsonAsync(path,
+            new { operation_id = Guid.NewGuid(), services, empty.materials });
+        Assert.That(adjusted.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+
+        var locking = new { operation_id = Guid.NewGuid(), services, empty.materials };
+        using var response = await orders.PostAsJsonAsync(path + "/lock", locking);
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+
+        using var snapshot = await payment.GetAsync(path);
+        Assert.That(snapshot.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var confirmed = await ReadBodyAsync(snapshot);
+        Assert.Multiple(() =>
+        {
+            Assert.That(confirmed.GetProperty("status").GetString(), Is.EqualTo("LOCKED"));
+            Assert.That(confirmed.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(locking.operation_id));
+            Assert.That(confirmed.GetProperty("services")[0].GetProperty("service_id").GetGuid(), Is.EqualTo(service.Id));
+            Assert.That(confirmed.GetProperty("services")[0].GetProperty("quantity").GetInt32(), Is.EqualTo(2));
+            Assert.That(confirmed.GetProperty("materials").GetArrayLength(), Is.Zero);
+        });
+    }
+
     private HttpClient ServiceClient(string caller)
     {
         var result = host.CreateClient();
