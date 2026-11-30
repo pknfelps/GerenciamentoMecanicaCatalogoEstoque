@@ -44,15 +44,14 @@ public sealed class OutboxPublisherTests
         await postgres.DisposeAsync();
     }
 
-    [SetUp]
-    public async Task Seed()
+    private async Task SeedAsync(string messageType = MessageType)
     {
         messageId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
         var payload = JsonSerializer.Serialize(new
         {
             message_id = messageId,
-            message_type = MessageType,
+            message_type = messageType,
             schema_version = 1,
             order_id = orderId,
             quote_version = 1,
@@ -64,13 +63,14 @@ public sealed class OutboxPublisherTests
             INSERT INTO order_reservations (order_id, status) VALUES (@OrderId, 'EDITABLE');
             INSERT INTO reservation_outbox (message_id, order_id, message_type, created_at, payload)
                 VALUES (@Id, @OrderId, @Type, CURRENT_TIMESTAMP, CAST(@Payload AS jsonb));
-            """, new { Id = messageId, OrderId = orderId, Type = MessageType, Payload = payload });
+            """, new { Id = messageId, OrderId = orderId, Type = messageType, Payload = payload });
         clock.Set(DateTimeOffset.UtcNow.AddSeconds(1));
     }
 
     [Test]
     public async Task EmptyBrokerConfirmationRetriesFiveTimesAndCanResumeTheSameMessage()
     {
+        await SeedAsync();
         using var sqs = new ControlledSqsClient();
         var publisher = Publisher(sqs);
         var original = await ReadAsync();
@@ -106,6 +106,7 @@ public sealed class OutboxPublisherTests
     [Test]
     public async Task SecondPublisherSkipsTheLockedRecordAndTheFirstWaitsForConfirmation()
     {
+        await SeedAsync();
         using var sqs = new ControlledSqsClient();
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var acknowledgement = new TaskCompletionSource<SendMessageResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,8 +132,10 @@ public sealed class OutboxPublisherTests
         Assert.That((await ReadAsync()).Status, Is.EqualTo("PUBLISHED"));
     }
 
-    [Test, Category("AwsEmulator")]
-    public async Task MissingLocalDestinationRetriesTheSameMessageAndPublishesToSqs()
+    [TestCase("ReservationReleased", "os")]
+    [TestCase("ReservationCompleted", "pagamento")]
+    [Category("AwsEmulator")]
+    public async Task MissingLocalDestinationRetriesTheSameMessageAndPublishesToSqs(string messageType, string consumer)
     {
         var manifestFile = Environment.GetEnvironmentVariable("SAGA_SQS_TEST_MANIFEST");
         if (string.IsNullOrWhiteSpace(manifestFile))
@@ -153,13 +156,15 @@ public sealed class OutboxPublisherTests
             MaxErrorRetry = 0,
             HttpClientFactory = new LoopbackCertificateFactory(ca)
         });
-        var queueUrl = profile.GetProperty("routes").GetProperty(MessageType).GetString()!;
+        await SeedAsync(messageType);
+        var queueUrl = profile.GetProperty("routes").GetProperty(messageType).GetString()!;
+        Assert.That(queueUrl, Is.EqualTo(profile.GetProperty("queues").GetProperty(consumer).GetProperty("queue_url").GetString()));
         var queue = new Uri(queueUrl);
         Assert.That(queue.GetLeftPart(UriPartial.Authority), Is.EqualTo(endpoint.GetLeftPart(UriPartial.Authority)));
         Assert.That(queue.AbsolutePath, Does.StartWith("/000000000000/"));
         var original = await ReadAsync();
 
-        Assert.That(await Publisher(sqs, "mecanica-local-missing-" + Guid.NewGuid().ToString("N"))
+        Assert.That(await Publisher(sqs, "mecanica-local-missing-" + Guid.NewGuid().ToString("N"), messageType)
             .PublishNextAsync(default), Is.True);
         var failure = await ReadAsync();
         Assert.That((failure.Status, failure.Attempts, failure.PublishedAt, failure.Payload),
@@ -167,7 +172,7 @@ public sealed class OutboxPublisherTests
         Assert.That(failure.Error, Is.Not.Null.And.Not.Empty);
 
         clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.That(await Publisher(sqs, queue.Segments[^1]).PublishNextAsync(default), Is.True);
+        Assert.That(await Publisher(sqs, queue.Segments[^1], messageType).PublishNextAsync(default), Is.True);
         var published = await ReadAsync();
         Assert.That((published.Status, published.Attempts, published.Payload), Is.EqualTo(("PUBLISHED", 2, original.Payload)));
         Assert.That(published.PublishedAt, Is.Not.Null);
@@ -178,12 +183,13 @@ public sealed class OutboxPublisherTests
         var body = delivered.Messages.Single();
         using var decoded = JsonDocument.Parse(body.Body);
         Assert.That(decoded.RootElement.GetProperty("message_id").GetGuid(), Is.EqualTo(messageId));
+        Assert.That(decoded.RootElement.GetProperty("message_type").GetString(), Is.EqualTo(messageType));
         Assert.That(body.Body, Is.EqualTo(original.Payload));
         await sqs.DeleteMessageAsync(queueUrl, body.ReceiptHandle);
     }
 
-    private OutboxPublisher Publisher(IAmazonSQS client, string queue = "test-queue") =>
-        new(dataSource, client, new OutboxDestinations(new Dictionary<string, string> { [MessageType] = queue }),
+    private OutboxPublisher Publisher(IAmazonSQS client, string queue = "test-queue", string messageType = MessageType) =>
+        new(dataSource, client, new OutboxDestinations(new Dictionary<string, string> { [messageType] = queue }),
             clock, NullLogger<OutboxPublisher>.Instance);
 
     private async Task<PublicationRow> ReadAsync()

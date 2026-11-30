@@ -601,19 +601,21 @@ public sealed partial class CatalogStockTests
         });
     }
 
-    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 3, 0)]
-    [TestCase("QuoteRejected", "decided_at", "ReservationReleased", ReservationStatus.Released, 5, 0)]
-    [TestCase("QuoteChangesRequested", "decided_at", "ReservationReopened", ReservationStatus.Editable, 3, 2)]
+    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 3, 0, false)]
+    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 5, 0, true)]
+    [TestCase("QuoteRejected", "decided_at", "ReservationReleased", ReservationStatus.Released, 5, 0, false)]
+    [TestCase("QuoteChangesRequested", "decided_at", "ReservationReopened", ReservationStatus.Editable, 3, 2, false)]
     [Category("AwsEmulator")]
     public async Task InboxWaitsForTheMatchingLockAndAppliesTheStockEffectOnce(string messageType, string timestampField,
-        string confirmationType, ReservationStatus expectedStatus, int available, int reserved)
+        string confirmationType, ReservationStatus expectedStatus, int available, int reserved, bool servicesOnly)
     {
         await using var transport = await SagaInboxTransport.OpenAsync("catalogo-estoque");
         using var inbox = new SqsInbox(transport.Client, new("local-catalog-stock"),
             host.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqsInbox>.Instance);
         var material = await NewMaterialAsync(5);
         var order = Guid.NewGuid();
-        var items = Items(materials: [new(material.Id, 2)]);
+        var service = servicesOnly ? await NewServiceAsync() : null;
+        var items = servicesOnly ? Items(services: [new(service!.Id, 2)]) : Items(materials: [new(material.Id, 2)]);
         Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
         var lockItems = items with { OperationId = Guid.NewGuid() };
         var messageId = Guid.NewGuid();
@@ -638,7 +640,7 @@ public sealed partial class CatalogStockTests
         await transport.SendAsync(body);
         Assert.That(await Poll(), Is.True);
         Assert.That(await Confirmations(), Is.Zero);
-        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 2)));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo(servicesOnly ? (5, 0) : (3, 2)));
         Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
         Assert.That(await Poll(), Is.True);
         Assert.That(await Poll(), Is.False);
@@ -661,6 +663,11 @@ public sealed partial class CatalogStockTests
         var reservation = await Reserve(r => r.GetAsync(order));
         Assert.That(reservation?.Status, Is.EqualTo(expectedStatus));
         Assert.That(reservation?.LockOperationId, Is.EqualTo(expectedStatus == ReservationStatus.Editable ? null : lockItems.OperationId));
+        if (servicesOnly)
+        {
+            Assert.That(reservation!.Materials, Is.Empty);
+            Assert.That(reservation.Services.Select(item => (item.ServiceId, item.Quantity)), Is.EqualTo(new[] { (service!.Id, 2) }));
+        }
     }
 
     private async Task<ServiceResponse> NewServiceAsync()
