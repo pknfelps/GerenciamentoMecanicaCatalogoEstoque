@@ -84,7 +84,7 @@ public sealed class WorkloadAuthorizationTests
         }
     }
 
-    private static string CreateToken(string caller, DateTimeOffset? expiresAt = null)
+    internal static string CreateToken(string caller, DateTimeOffset? expiresAt = null)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(new
         {

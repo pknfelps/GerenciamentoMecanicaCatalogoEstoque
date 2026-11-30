@@ -24,7 +24,9 @@ A interface de aplicação `IReservations` permite consultar, ajustar, bloquear,
 
 Os itens guardam quantidades e valores de referência daquele diagnóstico. Aumentos ou reduções de quantidade mantêm os valores dos itens já presentes. O estoque aplica as movimentações e grava o resultado da operação na mesma transação. A repetição da mesma operação com os mesmos dados devolve o resultado gravado.
 
-A publicação das rotas internas e a integração com OS e Pagamento por HTTP e SQS seguem na REQ-03.
+O [contrato OpenAPI interno](contracts/http/v1/reservations.openapi.yaml) descreve ajuste, bloqueio e leitura da reserva. OS usa sua ServiceAccount para ajustar e bloquear. Pagamento e Compositor consultam com as próprias ServiceAccounts. Cada token tem a audiência `mecanica:catalogo-estoque`.
+
+Uma repetição do ajuste ou bloqueio com o mesmo `operation_id` e a mesma composição recupera o resultado original, inclusive o status HTTP. As recusas de negócio usam `application/problem+json` com o campo estável `code`.
 
 ## Testes
 

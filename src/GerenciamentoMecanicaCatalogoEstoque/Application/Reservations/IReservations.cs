@@ -33,7 +33,13 @@ public sealed record Reservation(
     IReadOnlyList<ReservedService> Services,
     IReadOnlyList<ReservedMaterial> Materials);
 
-public sealed record ReservationError(int StatusCode, string Code, string Detail);
+public sealed record ReservationError(int StatusCode, string Code, string Detail)
+{
+    internal static readonly ReservationError InvalidItems = new(400, "INVALID_RESERVATION_ITEMS",
+        "Informe identificadores válidos e únicos e quantidades positivas.");
+    internal static readonly ReservationError NotFound = new(404, "RESERVATION_NOT_FOUND",
+        "Reserva da OS não encontrada.");
+}
 
 public sealed record ReservationResult(Guid OrderId, Guid OperationId, bool Created, Reservation? Reservation, ReservationError? Error)
 {

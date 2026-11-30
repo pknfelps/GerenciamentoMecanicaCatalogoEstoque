@@ -6,10 +6,6 @@ namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
 internal sealed class ReservationService(IReservationStore store, IStockRepository stock, ITransactionManager transactions) : IReservations
 {
-    private static readonly ReservationError InvalidItems = new(400, "INVALID_RESERVATION_ITEMS",
-        "Informe identificadores válidos e únicos e quantidades positivas.");
-    private static readonly ReservationError MissingReservation = new(404, "RESERVATION_NOT_FOUND",
-        "Reserva da OS não encontrada.");
     private static readonly ReservationError LockedReservation = new(409, "RESERVATION_LOCKED",
         "A reserva precisa estar editável.");
     private static readonly ReservationError StaleLock = new(409, "RESERVATION_LOCK_MISMATCH",
@@ -56,7 +52,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
         var operationId = items.OperationId;
         if (orderId == Guid.Empty || operationId == Guid.Empty ||
             !ValidItems(items.Services) || !ValidItems(items.Materials))
-            return Task.FromResult(ReservationResult.Rejected(orderId, operationId, InvalidItems));
+            return Task.FromResult(ReservationResult.Rejected(orderId, operationId, ReservationError.InvalidItems));
 
         // Request equality is based on item composition, regardless of list order.
         var normalized = items with
@@ -160,7 +156,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     {
         var operationId = items.OperationId;
         if (current is null)
-            return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+            return ReservationResult.Rejected(orderId, operationId, ReservationError.NotFound);
         if (current.Status != ReservationStatus.Editable)
             return ReservationResult.Rejected(orderId, operationId, LockedReservation);
         if (items.Services.Count + items.Materials.Count == 0 ||
@@ -187,7 +183,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
         return ExecuteAsync(orderId, operationId, type, request, async current =>
         {
             if (current is null)
-                return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+                return ReservationResult.Rejected(orderId, operationId, ReservationError.NotFound);
             if (current.Status != ReservationStatus.Locked || current.LockOperationId != lockOperationId)
             {
                 if (confirmation is not null && await WasLockedAsync(orderId, lockOperationId))

@@ -9,6 +9,7 @@ using Dapper;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Catalog;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Stock;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -21,11 +22,12 @@ using Testcontainers.PostgreSql;
 namespace GerenciamentoMecanicaCatalogoEstoque.Tests;
 
 [NonParallelizable]
-public sealed class CatalogStockTests
+public sealed partial class CatalogStockTests
 {
     private PostgreSqlContainer? postgres;
     private TestHost host = null!;
     private HttpClient client = null!;
+    private string? reviewerTokenFile;
     private string initializerConnectionString = null!;
     private string connectionString = null!;
 
@@ -71,7 +73,9 @@ public sealed class CatalogStockTests
         }
 
         await transaction.CommitAsync();
-        host = new TestHost(connectionString);
+        reviewerTokenFile = Path.GetTempFileName();
+        await File.WriteAllTextAsync(reviewerTokenFile, "test-reviewer-token");
+        host = new TestHost(connectionString, reviewerTokenFile);
         client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = CreateToken("Mechanic");
     }
@@ -82,6 +86,8 @@ public sealed class CatalogStockTests
         client?.Dispose();
         if (host is not null)
             await host.DisposeAsync();
+        if (reviewerTokenFile is not null)
+            File.Delete(reviewerTokenFile);
         if (postgres is not null)
             await postgres.DisposeAsync();
     }
@@ -690,7 +696,7 @@ public sealed class CatalogStockTests
         return new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
     }
 
-    private sealed class TestHost(string connection) : WebApplicationFactory<Program>
+    private sealed class TestHost(string connection, string reviewerTokenFile) : WebApplicationFactory<Program>
     {
         internal const string Key = "catalog-tests-only-key-with-at-least-32-characters";
         internal const string Issuer = "catalog-tests";
@@ -702,7 +708,13 @@ public sealed class CatalogStockTests
             builder.UseSetting("Jwt:Key", Key);
             builder.UseSetting("Jwt:Issuer", Issuer);
             builder.UseSetting("Jwt:Audience", Audience);
-            builder.ConfigureServices(services => services.AddScoped<IInboxHandler, ReservationInboxHandler>());
+            builder.UseSetting("WorkloadIdentity:ReviewerTokenFile", reviewerTokenFile);
+            builder.ConfigureServices(services =>
+            {
+                services.AddScoped<IInboxHandler, ReservationInboxHandler>();
+                services.AddHttpClient(TokenReviewer.ClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => new ReservationReviewStub());
+            });
         }
     }
 }

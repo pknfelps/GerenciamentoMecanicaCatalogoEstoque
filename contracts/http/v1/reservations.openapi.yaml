@@ -1,0 +1,318 @@
+openapi: 3.0.3
+info:
+  title: Reservas internas de Catálogo e Estoque
+  version: 1.0.0
+  description: Contrato interno por OS para os workloads de OS, Pagamento e Compositor.
+servers:
+  - url: https://catalogo-estoque.catalogo-estoque.svc.cluster.local:8443
+    description: Service interno de Catálogo e Estoque no Kubernetes.
+security:
+  - ServiceAccount: []
+paths:
+  /internal/reservations/{order_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      operationId: getReservation
+      summary: Consultar uma reserva
+      description: Pagamento e Compositor usam a própria ServiceAccount para ler o estado e os valores de referência da reserva.
+      responses:
+        '200':
+          description: Reserva atual com os valores registrados no diagnóstico.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationSnapshot'
+        '400':
+          description: UUID da OS inválido (`INVALID_ORDER_ID`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '404':
+          description: A reserva da OS não existe (`RESERVATION_NOT_FOUND`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+    put:
+      operationId: replaceReservation
+      summary: Criar ou substituir a composição da reserva
+      description: |
+        OS envia a composição final. Omitir um material libera sua quantidade antes reservada.
+        Repetir o mesmo operation_id com a mesma composição recupera o status HTTP e o resultado originais.
+      requestBody:
+        $ref: '#/components/requestBodies/ReservationItems'
+      responses:
+        '200':
+          description: Ajuste confirmado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationAdjustment'
+        '201':
+          description: Primeira gravação da reserva.
+          headers:
+            Location:
+              description: URL da reserva.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationAdjustment'
+        '400':
+          description: UUID da OS inválido (`INVALID_ORDER_ID`) ou composição inválida (`INVALID_RESERVATION_ITEMS`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '409':
+          description: Reserva fora de EDITABLE (`RESERVATION_LOCKED`) ou operação reutilizada com outro tipo ou composição (`RESERVATION_OPERATION_CONFLICT`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '415':
+          description: Tipo de conteúdo da requisição incompatível com application/json.
+        '422':
+          description: Saldo insuficiente (`INSUFFICIENT_STOCK`), material indisponível (`MATERIAL_UNAVAILABLE`) ou serviço indisponível (`SERVICE_UNAVAILABLE`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /internal/reservations/{order_id}/lock:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      operationId: lockReservation
+      summary: Bloquear a composição confirmada
+      description: |
+        OS confirma a composição que será usada no orçamento. Pelo menos um item é obrigatório.
+        A repetição da mesma operação recupera a confirmação registrada.
+      requestBody:
+        $ref: '#/components/requestBodies/ReservationItems'
+      responses:
+        '200':
+          description: Bloqueio confirmado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationLock'
+        '400':
+          description: UUID da OS inválido (`INVALID_ORDER_ID`) ou composição inválida (`INVALID_RESERVATION_ITEMS`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '404':
+          description: A reserva da OS não existe (`RESERVATION_NOT_FOUND`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '409':
+          description: Composição divergente ou vazia (`RESERVATION_ITEMS_MISMATCH`), estado incompatível (`RESERVATION_LOCKED`) ou operação reutilizada com outro tipo ou composição (`RESERVATION_OPERATION_CONFLICT`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ReservationProblem'
+        '415':
+          description: Tipo de conteúdo da requisição incompatível com application/json.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+components:
+  securitySchemes:
+    ServiceAccount:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token projetado do Kubernetes para a audiência `mecanica:catalogo-estoque`.
+  parameters:
+    OrderId:
+      name: order_id
+      in: path
+      required: true
+      description: UUID da OS. O UUID vazio é inválido.
+      schema:
+        type: string
+        format: uuid
+  requestBodies:
+    ReservationItems:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReservationItems'
+  responses:
+    Unauthorized:
+      description: Token ausente ou rejeitado pelo TokenReview.
+    Forbidden:
+      description: ServiceAccount autenticada sem permissão para a operação.
+    IdentityUnavailable:
+      description: Verificação de identidade pelo Kubernetes indisponível.
+  schemas:
+    ReservationItems:
+      type: object
+      required: [operation_id, services, materials]
+      description: Cada lista admite no máximo uma ocorrência de cada UUID. Ambas as listas são obrigatórias e podem ficar vazias no ajuste.
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceQuantity'
+        materials:
+          type: array
+          items:
+            $ref: '#/components/schemas/MaterialQuantity'
+    ServiceQuantity:
+      type: object
+      required: [service_id, quantity]
+      properties:
+        service_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+    MaterialQuantity:
+      type: object
+      required: [material_id, quantity]
+      properties:
+        material_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+    ReservationAdjustment:
+      type: object
+      required: [order_id, operation_id, status, services, materials]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [EDITABLE]
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceQuantity'
+        materials:
+          type: array
+          items:
+            $ref: '#/components/schemas/MaterialQuantity'
+    ReservationLock:
+      type: object
+      required: [order_id, status, lock_operation_id]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [LOCKED]
+        lock_operation_id:
+          type: string
+          format: uuid
+    ReservationSnapshot:
+      type: object
+      required: [order_id, status, lock_operation_id, services, materials]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [EDITABLE, LOCKED, COMPLETED, RELEASED]
+        lock_operation_id:
+          type: string
+          format: uuid
+          nullable: true
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReservedService'
+        materials:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReservedMaterial'
+    ReservedService:
+      type: object
+      required: [service_id, quantity, description, hours, price_per_hour]
+      properties:
+        service_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+        description:
+          type: string
+        hours:
+          type: number
+        price_per_hour:
+          type: number
+          description: Preço por hora em reais registrado na reserva.
+    ReservedMaterial:
+      type: object
+      required: [material_id, quantity, name, brand, unit_price]
+      properties:
+        material_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+        name:
+          type: string
+        brand:
+          type: string
+        unit_price:
+          type: number
+          description: Preço unitário em reais registrado na reserva.
+    ReservationProblem:
+      type: object
+      required: [status, title, detail, code]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Código estável para o consumidor distinguir o motivo da falha.
