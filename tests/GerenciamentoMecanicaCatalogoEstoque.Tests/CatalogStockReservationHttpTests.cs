@@ -45,6 +45,13 @@ public sealed partial class CatalogStockTests
         Assert.That(replay.StatusCode, Is.EqualTo(HttpStatusCode.Created));
         Assert.That((await ReadBodyAsync(replay)).GetRawText(), Is.EqualTo(original.GetRawText()));
         Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((2, 3)));
+
+        using var removal = await orders.PutAsJsonAsync(path,
+            new { operation_id = Guid.NewGuid(), services = Array.Empty<object>(), materials = Array.Empty<object>() });
+        Assert.That(removal.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var empty = await ReadBodyAsync(removal);
+        Assert.That(empty.GetProperty("materials").GetArrayLength(), Is.Zero);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((5, 0)));
     }
 
     [Test]
