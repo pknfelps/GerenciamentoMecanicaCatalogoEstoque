@@ -601,8 +601,12 @@ public sealed partial class CatalogStockTests
         });
     }
 
-    [Test, Category("AwsEmulator")]
-    public async Task InboxCompletesAReorderedRepairAndPreservesTheSameStockMovementOnRedrive()
+    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 3, 0)]
+    [TestCase("QuoteRejected", "decided_at", "ReservationReleased", ReservationStatus.Released, 5, 0)]
+    [TestCase("QuoteChangesRequested", "decided_at", "ReservationReopened", ReservationStatus.Editable, 3, 2)]
+    [Category("AwsEmulator")]
+    public async Task InboxWaitsForTheMatchingLockAndAppliesTheStockEffectOnce(string messageType, string timestampField,
+        string confirmationType, ReservationStatus expectedStatus, int available, int reserved)
     {
         await using var transport = await SagaInboxTransport.OpenAsync("catalogo-estoque");
         using var inbox = new SqsInbox(transport.Client, new("local-catalog-stock"),
@@ -614,10 +618,15 @@ public sealed partial class CatalogStockTests
         var lockItems = items with { OperationId = Guid.NewGuid() };
         var messageId = Guid.NewGuid();
 
-        string Event(Guid id) => JsonSerializer.Serialize(new
+        string Event(Guid id) => JsonSerializer.Serialize(new Dictionary<string, object>
         {
-            message_id = id, message_type = "RepairCompleted", schema_version = 1, order_id = order,
-            quote_version = 1, lock_operation_id = lockItems.OperationId, completed_at = DateTimeOffset.UtcNow
+            ["message_id"] = id,
+            ["message_type"] = messageType,
+            ["schema_version"] = 1,
+            ["order_id"] = order,
+            ["quote_version"] = 1,
+            ["lock_operation_id"] = lockItems.OperationId,
+            [timestampField] = DateTimeOffset.UtcNow
         });
 
         var body = Event(messageId);
@@ -633,16 +642,25 @@ public sealed partial class CatalogStockTests
         Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
         Assert.That(await Poll(), Is.True);
         Assert.That(await Poll(), Is.False);
-        Assert.That(await Confirmations(), Is.EqualTo(1));
-        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 0)));
+        var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
+            "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+        using var payload = JsonDocument.Parse(confirmation.Payload);
+        Assert.That(payload.RootElement.GetProperty("message_type").GetString(), Is.EqualTo(confirmationType));
+        Assert.That(payload.RootElement.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(lockItems.OperationId));
+        Assert.That(payload.RootElement.GetProperty("quote_version").GetInt32(), Is.EqualTo(1));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
 
         await transport.SendAsync(Event(Guid.NewGuid()));
         Assert.That(await Poll(), Is.True);
         Assert.That(await Poll(), Is.False);
         await transport.VerifyRedriveAsync(body, messageId, Poll);
         Assert.That(await Confirmations(), Is.EqualTo(1));
-        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 0)));
-        Assert.That((await Reserve(r => r.GetAsync(order)))?.Status, Is.EqualTo(ReservationStatus.Completed));
+        Assert.That(await database.QuerySingleAsync<Guid>(
+            "SELECT message_id FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.EqualTo(confirmation.Id));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
+        var reservation = await Reserve(r => r.GetAsync(order));
+        Assert.That(reservation?.Status, Is.EqualTo(expectedStatus));
+        Assert.That(reservation?.LockOperationId, Is.EqualTo(expectedStatus == ReservationStatus.Editable ? null : lockItems.OperationId));
     }
 
     private async Task<ServiceResponse> NewServiceAsync()
