@@ -125,6 +125,24 @@ internal sealed class ReservationRepository(IDbConnection connection, DbTransact
             """, new { result.OrderId, result.OperationId, Type = type, Request = request, Result = JsonSerializer.Serialize(result) },
             Transaction);
 
+    public Task RecordConfirmationAsync(Guid orderId, Guid lockOperationId, int quoteVersion, string messageType)
+    {
+        var messageId = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(new
+        {
+            message_id = messageId,
+            message_type = messageType,
+            schema_version = 1,
+            order_id = orderId,
+            quote_version = quoteVersion,
+            lock_operation_id = lockOperationId
+        });
+        return Database.ExecuteAsync("""
+            INSERT INTO reservation_outbox (message_id, order_id, message_type, payload)
+            VALUES (@MessageId, @OrderId, @MessageType, CAST(@Payload AS jsonb));
+            """, new { MessageId = messageId, OrderId = orderId, MessageType = messageType, Payload = payload }, Transaction);
+    }
+
     private sealed record ReservationHeader(string Status, Guid? LockOperationId);
 
     private sealed class StockRow : MaterialDb

@@ -1,10 +1,13 @@
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
 using GerenciamentoMecanicaCatalogoEstoque.Application;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Persistence.PostgreSql.HealthChecks;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Persistence.PostgreSql.Repositories;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Persistence.PostgreSql.Transactions;
 using GerenciamentoMecanicaCatalogoEstoque.Middleware;
+using GerenciamentoMecanica.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -12,8 +15,14 @@ using System.Data;
 using System.Text;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
-var builder = WebApplication.CreateBuilder(args);
+var resumeOutbox = args is ["--resume-outbox", ..];
+var builder = WebApplication.CreateBuilder(resumeOutbox ? [] : args);
 var configuration = builder.Configuration;
+if (resumeOutbox)
+{
+    Environment.ExitCode = await OutboxRegistration.ResumeAsync(args, configuration);
+    return;
+}
 var connection = configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
 var issuer = configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer not configured.");
@@ -24,6 +33,7 @@ if (key is null || key.Length < 32)
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
+    options.Events = new JwtBearerEvents { OnTokenValidated = GatewayUserIdentity.ApplyAsync };
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuer = true,
@@ -36,9 +46,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         ClockSkew = TimeSpan.Zero
     };
 });
-builder.Services.AddAuthorization();
+builder.Services.AddWorkloadAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddOutbox(configuration);
+builder.Services.AddInbox(configuration);
 builder.Services.AddScoped<IDbConnection>(provider => provider.GetRequiredService<NpgsqlDataSource>().OpenConnection());
 builder.Services.AddScoped<DbTransactionContext>();
 builder.Services.AddScoped<ITransactionManager, TransactionManager>();

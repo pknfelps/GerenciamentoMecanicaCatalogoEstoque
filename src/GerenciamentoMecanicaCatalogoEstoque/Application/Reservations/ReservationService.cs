@@ -6,10 +6,6 @@ namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
 internal sealed class ReservationService(IReservationStore store, IStockRepository stock, ITransactionManager transactions) : IReservations
 {
-    private static readonly ReservationError InvalidItems = new(400, "INVALID_RESERVATION_ITEMS",
-        "Informe identificadores válidos e únicos e quantidades positivas.");
-    private static readonly ReservationError MissingReservation = new(404, "RESERVATION_NOT_FOUND",
-        "Reserva da OS não encontrada.");
     private static readonly ReservationError LockedReservation = new(409, "RESERVATION_LOCKED",
         "A reserva precisa estar editável.");
     private static readonly ReservationError StaleLock = new(409, "RESERVATION_LOCK_MISMATCH",
@@ -33,13 +29,30 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     public Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
         FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Completed, "complete");
 
+    public Task<ReservationResult> ApplySignalAsync(ReservationSignal signal)
+    {
+        if (signal.QuoteVersion <= 0)
+            return Task.FromResult(ReservationResult.Rejected(signal.OrderId, signal.MessageId,
+                new(400, "INVALID_QUOTE_VERSION", "Informe a versão positiva do orçamento.")));
+
+        var (target, operation, messageType) = signal.Kind switch
+        {
+            ReservationSignalKind.Release => (ReservationStatus.Released, "release", "ReservationReleased"),
+            ReservationSignalKind.Reopen => (ReservationStatus.Editable, "reopen", "ReservationReopened"),
+            ReservationSignalKind.Complete => (ReservationStatus.Completed, "complete", "ReservationCompleted"),
+            _ => throw new ArgumentOutOfRangeException(nameof(signal))
+        };
+        return FinishAsync(signal.OrderId, signal.MessageId, signal.LockOperationId, target, operation,
+            new Confirmation(signal.QuoteVersion, messageType));
+    }
+
     private Task<ReservationResult> ExecuteItemsAsync(Guid orderId, ReservationItems items, string type,
         Func<Guid, Reservation?, ReservationItems, Task<ReservationResult>> apply)
     {
         var operationId = items.OperationId;
         if (orderId == Guid.Empty || operationId == Guid.Empty ||
             !ValidItems(items.Services) || !ValidItems(items.Materials))
-            return Task.FromResult(ReservationResult.Rejected(orderId, operationId, InvalidItems));
+            return Task.FromResult(ReservationResult.Rejected(orderId, operationId, ReservationError.InvalidItems));
 
         // Request equality is based on item composition, regardless of list order.
         var normalized = items with
@@ -52,7 +65,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     }
 
     private Task<ReservationResult> ExecuteAsync(Guid orderId, Guid operationId, string type, string request,
-        Func<Reservation?, Task<ReservationResult>> apply) =>
+        Func<Reservation?, Task<ReservationResult>> apply, bool recordRejections = true) =>
         transactions.ExecuteInTransaction(async () =>
         {
             await store.LockOrderAsync(orderId);
@@ -68,7 +81,8 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
 
             var current = await store.GetAsync(orderId, forUpdate: true);
             var result = await apply(current);
-            await store.RecordOperationAsync(type, request, result);
+            if (result.Error is null || recordRejections)
+                await store.RecordOperationAsync(type, request, result);
             return result;
         });
 
@@ -142,7 +156,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     {
         var operationId = items.OperationId;
         if (current is null)
-            return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+            return ReservationResult.Rejected(orderId, operationId, ReservationError.NotFound);
         if (current.Status != ReservationStatus.Editable)
             return ReservationResult.Rejected(orderId, operationId, LockedReservation);
         if (items.Services.Count + items.Materials.Count == 0 ||
@@ -157,18 +171,25 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     }
 
     private Task<ReservationResult> FinishAsync(Guid orderId, Guid operationId, Guid lockOperationId,
-        ReservationStatus target, string type)
+        ReservationStatus target, string type, Confirmation? confirmation = null)
     {
         if (orderId == Guid.Empty || operationId == Guid.Empty || lockOperationId == Guid.Empty)
             return Task.FromResult(ReservationResult.Rejected(orderId, operationId,
                 new(400, "INVALID_RESERVATION_OPERATION", "Informe os identificadores da OS, operação e bloqueio.")));
 
-        return ExecuteAsync(orderId, operationId, type, lockOperationId.ToString("D"), async current =>
+        var request = confirmation is null
+            ? lockOperationId.ToString("D")
+            : FormattableString.Invariant($"{lockOperationId:D}:{confirmation.QuoteVersion}");
+        return ExecuteAsync(orderId, operationId, type, request, async current =>
         {
             if (current is null)
-                return ReservationResult.Rejected(orderId, operationId, MissingReservation);
+                return ReservationResult.Rejected(orderId, operationId, ReservationError.NotFound);
             if (current.Status != ReservationStatus.Locked || current.LockOperationId != lockOperationId)
+            {
+                if (confirmation is not null && await WasLockedAsync(orderId, lockOperationId))
+                    return ReservationResult.Accepted(current, operationId);
                 return ReservationResult.Rejected(orderId, operationId, StaleLock);
+            }
 
             if (target != ReservationStatus.Editable)
             {
@@ -190,9 +211,21 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
                 LockOperationId = target == ReservationStatus.Editable ? null : lockOperationId
             };
             await store.SaveAsync(updated, replaceItems: false);
+            if (confirmation is not null)
+                await store.RecordConfirmationAsync(orderId, lockOperationId, confirmation.QuoteVersion,
+                    confirmation.MessageType);
             return ReservationResult.Accepted(updated, operationId);
-        });
+        }, recordRejections: confirmation is null);
     }
+
+    private async Task<bool> WasLockedAsync(Guid orderId, Guid lockOperationId)
+    {
+        var operation = await store.FindOperationAsync(orderId, lockOperationId);
+        return operation is { Type: "lock" } &&
+            JsonSerializer.Deserialize<ReservationResult>(operation.Result)?.Reservation?.Status == ReservationStatus.Locked;
+    }
+
+    private sealed record Confirmation(int QuoteVersion, string MessageType);
 
     private static bool ValidItems(IReadOnlyList<ItemQuantity>? items) =>
         items is not null && items.All(item => item is not null && item.Id != Guid.Empty && item.Quantity > 0) &&

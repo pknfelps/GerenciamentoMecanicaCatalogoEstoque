@@ -24,8 +24,30 @@ A interface de aplicação `IReservations` permite consultar, ajustar, bloquear,
 
 Os itens guardam quantidades e valores de referência daquele diagnóstico. Aumentos ou reduções de quantidade mantêm os valores dos itens já presentes. O estoque aplica as movimentações e grava o resultado da operação na mesma transação. A repetição da mesma operação com os mesmos dados devolve o resultado gravado.
 
-A publicação das rotas internas e a integração com OS e Pagamento por HTTP e SQS seguem na REQ-03.
+O [contrato OpenAPI interno](contracts/http/v1/reservations.openapi.yaml) descreve ajuste, bloqueio e leitura da reserva. OS usa sua ServiceAccount para ajustar e bloquear. Pagamento e Compositor consultam com as próprias ServiceAccounts. Cada token tem a audiência `mecanica:catalogo-estoque`.
+
+Uma repetição do ajuste ou bloqueio com o mesmo `operation_id` e a mesma composição recupera o resultado original, inclusive o status HTTP. As recusas de negócio usam `application/problem+json` com o campo estável `code`.
 
 ## Testes
 
 Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL 16.15 descartável. Para usar PostgreSQL local, aponte `CATALOG_STOCK_TEST_DB_CONNECTION` para a conexão de inicialização de um database **vazio e descartável**. Defina também `CATALOG_STOCK_TEST_APP_DB_CONNECTION` para exercitar o papel de aplicação provisionado nesse database.
+
+## Publicador da outbox
+
+Ative o publicador com `Outbox__Enabled=true`, configure `Outbox__Region` e informe os nomes das filas em `Outbox__QueueNames__ReservationReleased`, `Outbox__QueueNames__ReservationReopened`, `Outbox__QueueNames__ReservationCompleted`. O processo usa as credenciais AWS do workload.
+
+O publicador confirma cada registro após a resposta do SQS. As cinco tentativas usam o mesmo `message_id`, com intervalos de um, dois, quatro e oito segundos após falhas. Ao esgotar as tentativas, o registro guarda o motivo em `last_error` e fica em `FAILED`.
+
+Com a conexão do papel de aplicação configurada, retome um registro `FAILED` por UUID. O comando reagenda o mesmo registro para o publicador.
+
+~~~bash
+dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque --no-launch-profile -- --resume-outbox <message-id>
+~~~
+
+Os testes de integração com AWS Emulator usam `SAGA_SQS_TEST_MANIFEST` com o caminho do `endpoints.json` gerado pelo perfil local da Saga em Infraestrutura.
+
+## Consumidor SQS
+
+Ative o consumidor com `Inbox__Enabled=true`, `Inbox__Region` e `Inbox__QueueName`, usando o nome da fila de entrada deste serviço. Quando os dois processos estiverem ativos, configure a mesma região para `Inbox` e `Outbox`.
+
+O consumidor usa long polling e confirma a mensagem após aplicar a transação ou identificar que o evento já foi processado ou superado. Mensagens que aguardam uma etapa e mensagens inválidas seguem a visibilidade e o redrive configurados na fila. Use `SAGA_SQS_TEST_MANIFEST` para testar com o perfil local da Saga.

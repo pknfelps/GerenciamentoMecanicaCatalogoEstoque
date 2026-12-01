@@ -4,13 +4,17 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using Dapper;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Catalog;
 using GerenciamentoMecanicaCatalogoEstoque.Contracts.Responses.Stock;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -18,11 +22,12 @@ using Testcontainers.PostgreSql;
 namespace GerenciamentoMecanicaCatalogoEstoque.Tests;
 
 [NonParallelizable]
-public sealed class CatalogStockTests
+public sealed partial class CatalogStockTests
 {
     private PostgreSqlContainer? postgres;
     private TestHost host = null!;
     private HttpClient client = null!;
+    private string? reviewerTokenFile;
     private string initializerConnectionString = null!;
     private string connectionString = null!;
 
@@ -68,7 +73,9 @@ public sealed class CatalogStockTests
         }
 
         await transaction.CommitAsync();
-        host = new TestHost(connectionString);
+        reviewerTokenFile = Path.GetTempFileName();
+        await File.WriteAllTextAsync(reviewerTokenFile, "test-reviewer-token");
+        host = new TestHost(connectionString, reviewerTokenFile);
         client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = CreateToken("Mechanic");
     }
@@ -79,6 +86,8 @@ public sealed class CatalogStockTests
         client?.Dispose();
         if (host is not null)
             await host.DisposeAsync();
+        if (reviewerTokenFile is not null)
+            File.Delete(reviewerTokenFile);
         if (postgres is not null)
             await postgres.DisposeAsync();
     }
@@ -516,6 +525,151 @@ public sealed class CatalogStockTests
         Assert.That((await Reserve(r => r.LockAsync(order, Items()))).Error?.StatusCode, Is.EqualTo(409));
     }
 
+    [TestCase(ReservationSignalKind.Complete, ReservationStatus.Completed, "ReservationCompleted", 3, 0)]
+    [TestCase(ReservationSignalKind.Release, ReservationStatus.Released, "ReservationReleased", 5, 0)]
+    [TestCase(ReservationSignalKind.Reopen, ReservationStatus.Editable, "ReservationReopened", 3, 2)]
+    public async Task IncomingSignalCommitsMovementOperationAndConfirmationTogether(ReservationSignalKind kind,
+        ReservationStatus expectedStatus, string expectedType, int available, int reserved)
+    {
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+
+        var (incomingType, timestampField) = kind switch
+        {
+            ReservationSignalKind.Complete => ("RepairCompleted", "completed_at"),
+            ReservationSignalKind.Release => ("QuoteRejected", "decided_at"),
+            ReservationSignalKind.Reopen => ("QuoteChangesRequested", "decided_at"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var body = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["message_id"] = Guid.NewGuid(),
+            ["message_type"] = incomingType,
+            ["schema_version"] = 1,
+            ["order_id"] = order,
+            ["quote_version"] = 2,
+            ["lock_operation_id"] = lockItems.OperationId,
+            [timestampField] = DateTimeOffset.UtcNow
+        });
+        var signal = ReservationSqsMessage.Read(body).ToSignal();
+        Assert.That(signal.Kind, Is.EqualTo(kind));
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        await database.ExecuteAsync(
+            $"ALTER TABLE reservation_outbox ADD CONSTRAINT reject_test_reservation CHECK (order_id <> '{order:D}'::uuid)");
+        try
+        {
+            var error = Assert.ThrowsAsync<PostgresException>(async () => await Reserve(r => r.ApplySignalAsync(signal)))!;
+            Assert.That(error.ConstraintName, Is.EqualTo("reject_test_reservation"));
+            Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 2)));
+            Assert.That((await Reserve(r => r.GetAsync(order)))?.Status, Is.EqualTo(ReservationStatus.Locked));
+            Assert.That(await database.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+                new { Order = order, signal.MessageId }), Is.Zero);
+            Assert.That(await database.ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.Zero);
+        }
+        finally
+        {
+            await database.ExecuteAsync("ALTER TABLE reservation_outbox DROP CONSTRAINT reject_test_reservation");
+        }
+
+        var result = await Reserve(r => r.ApplySignalAsync(signal));
+        Assert.That(result.Reservation?.Status, Is.EqualTo(expectedStatus));
+        Assert.That((await Reserve(r => r.ApplySignalAsync(signal))).Error, Is.Null);
+        Assert.That((await Reserve(r => r.ApplySignalAsync(signal with { QuoteVersion = 3 }))).Error?.StatusCode, Is.EqualTo(409));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
+        Assert.That(await database.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+            new { Order = order, signal.MessageId }), Is.EqualTo(1));
+        var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
+            "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+        using var payload = JsonDocument.Parse(confirmation.Payload);
+        var json = payload.RootElement;
+        Assert.Multiple(() =>
+        {
+            Assert.That(json.GetProperty("message_id").GetGuid(), Is.EqualTo(confirmation.Id));
+            Assert.That(confirmation.Id, Is.Not.EqualTo(signal.MessageId));
+            Assert.That(json.GetProperty("message_type").GetString(), Is.EqualTo(expectedType));
+            Assert.That(json.GetProperty("schema_version").GetInt32(), Is.EqualTo(1));
+            Assert.That(json.GetProperty("quote_version").GetInt32(), Is.EqualTo(signal.QuoteVersion));
+            Assert.That(json.GetProperty("order_id").GetGuid(), Is.EqualTo(order));
+            Assert.That(json.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(signal.LockOperationId));
+        });
+    }
+
+    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 3, 0, false)]
+    [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 5, 0, true)]
+    [TestCase("QuoteRejected", "decided_at", "ReservationReleased", ReservationStatus.Released, 5, 0, false)]
+    [TestCase("QuoteChangesRequested", "decided_at", "ReservationReopened", ReservationStatus.Editable, 3, 2, false)]
+    [Category("AwsEmulator")]
+    public async Task InboxWaitsForTheMatchingLockAndAppliesTheStockEffectOnce(string messageType, string timestampField,
+        string confirmationType, ReservationStatus expectedStatus, int available, int reserved, bool servicesOnly)
+    {
+        await using var transport = await SagaInboxTransport.OpenAsync("catalogo-estoque");
+        using var inbox = new SqsInbox(transport.Client, new("local-catalog-stock"),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqsInbox>.Instance);
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var service = servicesOnly ? await NewServiceAsync() : null;
+        var items = servicesOnly ? Items(services: [new(service!.Id, 2)]) : Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var lockItems = items with { OperationId = Guid.NewGuid() };
+        var messageId = Guid.NewGuid();
+
+        string Event(Guid id) => JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["message_id"] = id,
+            ["message_type"] = messageType,
+            ["schema_version"] = 1,
+            ["order_id"] = order,
+            ["quote_version"] = 1,
+            ["lock_operation_id"] = lockItems.OperationId,
+            [timestampField] = DateTimeOffset.UtcNow
+        });
+
+        var body = Event(messageId);
+        Task<bool> Poll() => inbox.PollOnceAsync(transport.QueueUrl, 1, default);
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        async Task<long> Confirmations() => await database.ExecuteScalarAsync<long>(
+            "SELECT count(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+
+        await transport.SendAsync(body);
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Confirmations(), Is.Zero);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo(servicesOnly ? (5, 0) : (3, 2)));
+        Assert.That((await Reserve(r => r.LockAsync(order, lockItems))).Error, Is.Null);
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Poll(), Is.False);
+        var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
+            "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+        using var payload = JsonDocument.Parse(confirmation.Payload);
+        Assert.That(payload.RootElement.GetProperty("message_type").GetString(), Is.EqualTo(confirmationType));
+        Assert.That(payload.RootElement.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(lockItems.OperationId));
+        Assert.That(payload.RootElement.GetProperty("quote_version").GetInt32(), Is.EqualTo(1));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
+
+        await transport.SendAsync(Event(Guid.NewGuid()));
+        Assert.That(await Poll(), Is.True);
+        Assert.That(await Poll(), Is.False);
+        await transport.VerifyRedriveAsync(body, messageId, Poll);
+        Assert.That(await Confirmations(), Is.EqualTo(1));
+        Assert.That(await database.QuerySingleAsync<Guid>(
+            "SELECT message_id FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.EqualTo(confirmation.Id));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
+        var reservation = await Reserve(r => r.GetAsync(order));
+        Assert.That(reservation?.Status, Is.EqualTo(expectedStatus));
+        Assert.That(reservation?.LockOperationId, Is.EqualTo(expectedStatus == ReservationStatus.Editable ? null : lockItems.OperationId));
+        if (servicesOnly)
+        {
+            Assert.That(reservation!.Materials, Is.Empty);
+            Assert.That(reservation.Services.Select(item => (item.ServiceId, item.Quantity)), Is.EqualTo(new[] { (service!.Id, 2) }));
+        }
+    }
+
     private async Task<ServiceResponse> NewServiceAsync()
     {
         var description = UniqueName("Serviço");
@@ -567,7 +721,7 @@ public sealed class CatalogStockTests
         return new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
     }
 
-    private sealed class TestHost(string connection) : WebApplicationFactory<Program>
+    private sealed class TestHost(string connection, string reviewerTokenFile) : WebApplicationFactory<Program>
     {
         internal const string Key = "catalog-tests-only-key-with-at-least-32-characters";
         internal const string Issuer = "catalog-tests";
@@ -579,6 +733,13 @@ public sealed class CatalogStockTests
             builder.UseSetting("Jwt:Key", Key);
             builder.UseSetting("Jwt:Issuer", Issuer);
             builder.UseSetting("Jwt:Audience", Audience);
+            builder.UseSetting("WorkloadIdentity:ReviewerTokenFile", reviewerTokenFile);
+            builder.ConfigureServices(services =>
+            {
+                services.AddScoped<IInboxHandler, ReservationInboxHandler>();
+                services.AddHttpClient(TokenReviewer.ClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => new ReservationReviewStub());
+            });
         }
     }
 }
