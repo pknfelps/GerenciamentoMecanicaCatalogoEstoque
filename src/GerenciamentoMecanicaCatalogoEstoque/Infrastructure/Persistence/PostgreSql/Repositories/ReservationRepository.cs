@@ -125,18 +125,37 @@ internal sealed class ReservationRepository(IDbConnection connection, DbTransact
             """, new { result.OrderId, result.OperationId, Type = type, Request = request, Result = JsonSerializer.Serialize(result) },
             Transaction);
 
-    public Task RecordConfirmationAsync(Guid orderId, Guid lockOperationId, int quoteVersion, string messageType)
+    // Compare one snapshot of stock and its live reservation items, including stock held for other orders.
+    public Task<bool> HasUnreconciledReservedStockAsync() => Database.QuerySingleAsync<bool>("""
+        SELECT EXISTS (
+            SELECT 1
+            FROM stock AS s
+            LEFT JOIN (
+                SELECT m.material_id, SUM(m.quantity) AS quantity
+                FROM order_reservation_materials AS m
+                JOIN order_reservations AS r ON r.order_id = m.order_id
+                WHERE r.status IN ('EDITABLE', 'LOCKED')
+                GROUP BY m.material_id
+            ) AS reserved ON reserved.material_id = s.id
+            WHERE s.reserved_amount <> COALESCE(reserved.quantity, 0)
+        );
+        """, transaction: Transaction);
+
+    public Task RecordConfirmationAsync(Guid orderId, Guid lockOperationId, int quoteVersion, string messageType, string? outcome)
     {
         var messageId = Guid.NewGuid();
-        var payload = JsonSerializer.Serialize(new
+        var fields = new Dictionary<string, object>
         {
-            message_id = messageId,
-            message_type = messageType,
-            schema_version = 1,
-            order_id = orderId,
-            quote_version = quoteVersion,
-            lock_operation_id = lockOperationId
-        });
+            ["message_id"] = messageId,
+            ["message_type"] = messageType,
+            ["schema_version"] = 1,
+            ["order_id"] = orderId,
+            ["quote_version"] = quoteVersion,
+            ["lock_operation_id"] = lockOperationId
+        };
+        if (outcome is not null)
+            fields["outcome"] = outcome;
+        var payload = JsonSerializer.Serialize(fields);
         return Database.ExecuteAsync("""
             INSERT INTO reservation_outbox (message_id, order_id, message_type, payload)
             VALUES (@MessageId, @OrderId, @MessageType, CAST(@Payload AS jsonb));

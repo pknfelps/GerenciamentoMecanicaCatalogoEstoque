@@ -2,6 +2,12 @@
 
 Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catálogo de serviços, o estoque de materiais e as reservas das ordens de serviço em seu próprio database PostgreSQL.
 
+## Participação na Saga
+
+Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resultado. Publica `ReservationReleased` na recusa, `ReservationReopened` no pedido de alteração, `ReservationCompleted` no consumo e `ReservationCompensated` na recuperação de uma emissão encerrada.
+
+[Coreografia e diagramas](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/docs/arquitetura/saga.md) · [Contratos SQS](contracts/sqs/README.md) · [Perfil local da Saga](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/local/saga/README.md)
+
 ## Execução local
 
 1. Em um database vazio com os papéis provisionados, aplique o esquema, a carga educacional e os grants na mesma transação.
@@ -34,7 +40,7 @@ Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker 
 
 ## Publicador da outbox
 
-Ative o publicador com `Outbox__Enabled=true`, configure `Outbox__Region` e informe os nomes das filas em `Outbox__QueueNames__ReservationReleased`, `Outbox__QueueNames__ReservationReopened`, `Outbox__QueueNames__ReservationCompleted`. O processo usa as credenciais AWS do workload.
+Ative o publicador com `Outbox__Enabled=true`, configure `Outbox__Region` e informe os nomes das filas em `Outbox__QueueNames__ReservationReleased`, `Outbox__QueueNames__ReservationReopened`, `Outbox__QueueNames__ReservationCompleted` e `Outbox__QueueNames__ReservationCompensated`. O processo usa as credenciais AWS do workload.
 
 O publicador confirma cada registro após a resposta do SQS. As cinco tentativas usam o mesmo `message_id`, com intervalos de um, dois, quatro e oito segundos após falhas. Ao esgotar as tentativas, o registro guarda o motivo em `last_error` e fica em `FAILED`.
 
@@ -49,5 +55,7 @@ Os testes de integração com AWS Emulator usam `SAGA_SQS_TEST_MANIFEST` com o c
 ## Consumidor SQS
 
 Ative o consumidor com `Inbox__Enabled=true`, `Inbox__Region` e `Inbox__QueueName`, usando o nome da fila de entrada deste serviço. Quando os dois processos estiverem ativos, configure a mesma região para `Inbox` e `Outbox`.
+
+Em `CompensateQuote`, o bloqueio correspondente volta a `EDITABLE` e mantém os itens e o saldo reservado. A confirmação `ReservationCompensated` informa `REOPENED` ou, se a reserva estiver ausente e o estoque reservado estiver reconciliado com as reservas ativas, `ABSENT`. Bloqueios divergentes ou saldo sem confirmação seguem as tentativas do consumidor e a fila de falhas.
 
 O consumidor usa long polling e confirma a mensagem após aplicar a transação ou identificar que o evento já foi processado ou superado. Mensagens que aguardam uma etapa e mensagens inválidas seguem a visibilidade e o redrive configurados na fila. Use `SAGA_SQS_TEST_MANIFEST` para testar com o perfil local da Saga.

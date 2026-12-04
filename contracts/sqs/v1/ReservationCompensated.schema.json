@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReservationCompensated v1",
+  "type": "object",
+  "description": "Catálogo e Estoque confirma a OS o efeito da compensação de uma emissão de orçamento encerrada.",
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "message_type": {
+      "const": "ReservationCompensated"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "order_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "quote_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "lock_operation_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "REOPENED",
+        "ABSENT"
+      ],
+      "description": "REOPENED confirma a reabertura com os materiais retidos. ABSENT confirma a ausência da reserva e de saldo reservado sem vínculo."
+    }
+  },
+  "required": [
+    "message_id",
+    "message_type",
+    "schema_version",
+    "order_id",
+    "quote_version",
+    "lock_operation_id",
+    "outcome"
+  ],
+  "additionalProperties": true
+}
