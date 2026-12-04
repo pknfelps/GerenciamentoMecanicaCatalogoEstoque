@@ -11,8 +11,9 @@ internal sealed class ReservationInboxHandler(IReservations reservations, ILogge
         if (result.Error is not { } error)
             return true;
 
-        logger.LogInformation("Reserva da OS {OrderId} não concluiu a mensagem {MessageId}. Motivo: {Code}.",
-            message.Envelope.OrderId, message.Envelope.MessageId, error.Code);
+        logger.LogInformation(
+            "Reserva da OS {OrderId}, operação {LockOperationId}, versão {QuoteVersion}, não concluiu a mensagem {MessageId}. Motivo: {Code}.",
+            message.Envelope.OrderId, message.LockOperationId, message.QuoteVersion, message.Envelope.MessageId, error.Code);
         return false;
     }
 }

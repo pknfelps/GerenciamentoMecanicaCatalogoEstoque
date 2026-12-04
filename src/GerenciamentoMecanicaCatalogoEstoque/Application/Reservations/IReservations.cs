@@ -11,7 +11,7 @@ public interface IReservations
     Task<ReservationResult> ApplySignalAsync(ReservationSignal signal);
 }
 
-public enum ReservationSignalKind { Release, Reopen, Complete }
+public enum ReservationSignalKind { Release, Reopen, Complete, Compensate }
 
 public sealed record ReservationSignal(Guid MessageId, Guid OrderId, ReservationSignalKind Kind,
     int QuoteVersion, Guid LockOperationId);

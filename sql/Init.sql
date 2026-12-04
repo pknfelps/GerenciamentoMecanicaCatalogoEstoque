@@ -64,10 +64,11 @@ CREATE TABLE order_reservation_operations (
     PRIMARY KEY (order_id, operation_id)
 );
 
--- Reservation confirmations are committed with the movement and processed operation.
+-- Confirmations can refer to an external order whose reservation is absent.
+-- The outbox and the processed operation are committed with the reservation change, if any.
 CREATE TABLE reservation_outbox (
     message_id   UUID PRIMARY KEY,
-    order_id     UUID NOT NULL REFERENCES order_reservations (order_id),
+    order_id     UUID NOT NULL,
     message_type VARCHAR(30) NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     payload      JSONB NOT NULL,

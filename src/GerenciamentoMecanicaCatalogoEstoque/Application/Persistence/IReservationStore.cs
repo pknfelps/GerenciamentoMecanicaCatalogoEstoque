@@ -12,7 +12,8 @@ internal interface IReservationStore
     Task SaveAsync(Reservation reservation, bool replaceItems);
     Task<SavedReservationOperation?> FindOperationAsync(Guid orderId, Guid operationId);
     Task RecordOperationAsync(string type, string request, ReservationResult result);
-    Task RecordConfirmationAsync(Guid orderId, Guid lockOperationId, int quoteVersion, string messageType);
+    Task<bool> HasUnreconciledReservedStockAsync();
+    Task RecordConfirmationAsync(Guid orderId, Guid lockOperationId, int quoteVersion, string messageType, string? outcome = null);
 }
 
 internal sealed record CatalogResource(Guid Id, string Description, float Hours, decimal PricePerHour, bool Active);

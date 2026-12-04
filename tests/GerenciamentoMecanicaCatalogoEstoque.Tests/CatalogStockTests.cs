@@ -528,6 +528,7 @@ public sealed partial class CatalogStockTests
     [TestCase(ReservationSignalKind.Complete, ReservationStatus.Completed, "ReservationCompleted", 3, 0)]
     [TestCase(ReservationSignalKind.Release, ReservationStatus.Released, "ReservationReleased", 5, 0)]
     [TestCase(ReservationSignalKind.Reopen, ReservationStatus.Editable, "ReservationReopened", 3, 2)]
+    [TestCase(ReservationSignalKind.Compensate, ReservationStatus.Editable, "ReservationCompensated", 3, 2)]
     public async Task IncomingSignalCommitsMovementOperationAndConfirmationTogether(ReservationSignalKind kind,
         ReservationStatus expectedStatus, string expectedType, int available, int reserved)
     {
@@ -543,6 +544,7 @@ public sealed partial class CatalogStockTests
             ReservationSignalKind.Complete => ("RepairCompleted", "completed_at"),
             ReservationSignalKind.Release => ("QuoteRejected", "decided_at"),
             ReservationSignalKind.Reopen => ("QuoteChangesRequested", "decided_at"),
+            ReservationSignalKind.Compensate => ("CompensateQuote", "closed_at"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         var body = JsonSerializer.Serialize(new Dictionary<string, object>
@@ -598,6 +600,10 @@ public sealed partial class CatalogStockTests
             Assert.That(json.GetProperty("quote_version").GetInt32(), Is.EqualTo(signal.QuoteVersion));
             Assert.That(json.GetProperty("order_id").GetGuid(), Is.EqualTo(order));
             Assert.That(json.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(signal.LockOperationId));
+            var hasOutcome = json.TryGetProperty("outcome", out var outcome);
+            Assert.That(hasOutcome, Is.EqualTo(kind == ReservationSignalKind.Compensate));
+            if (hasOutcome)
+                Assert.That(outcome.GetString(), Is.EqualTo("REOPENED"));
         });
     }
 
@@ -605,6 +611,7 @@ public sealed partial class CatalogStockTests
     [TestCase("RepairCompleted", "completed_at", "ReservationCompleted", ReservationStatus.Completed, 5, 0, true)]
     [TestCase("QuoteRejected", "decided_at", "ReservationReleased", ReservationStatus.Released, 5, 0, false)]
     [TestCase("QuoteChangesRequested", "decided_at", "ReservationReopened", ReservationStatus.Editable, 3, 2, false)]
+    [TestCase("CompensateQuote", "closed_at", "ReservationCompensated", ReservationStatus.Editable, 3, 2, false)]
     [Category("AwsEmulator")]
     public async Task InboxWaitsForTheMatchingLockAndAppliesTheStockEffectOnce(string messageType, string timestampField,
         string confirmationType, ReservationStatus expectedStatus, int available, int reserved, bool servicesOnly)
@@ -652,7 +659,8 @@ public sealed partial class CatalogStockTests
         Assert.That(payload.RootElement.GetProperty("quote_version").GetInt32(), Is.EqualTo(1));
         Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((available, reserved)));
 
-        await transport.SendAsync(Event(Guid.NewGuid()));
+        var replayId = messageType == "CompensateQuote" ? messageId : Guid.NewGuid();
+        await transport.SendAsync(Event(replayId));
         Assert.That(await Poll(), Is.True);
         Assert.That(await Poll(), Is.False);
         await transport.VerifyRedriveAsync(body, messageId, Poll);
@@ -668,6 +676,93 @@ public sealed partial class CatalogStockTests
             Assert.That(reservation!.Materials, Is.Empty);
             Assert.That(reservation.Services.Select(item => (item.ServiceId, item.Quantity)), Is.EqualTo(new[] { (service!.Id, 2) }));
         }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AbsentReservationIsConfirmedOnlyWhenReservedStockIsFullyAccountedFor(bool inconsistent)
+    {
+        var material = await NewMaterialAsync(5);
+        var otherOrder = Guid.NewGuid();
+        Assert.That((await Reserve(r => r.ReplaceAsync(otherOrder, Items(materials: [new(material.Id, 1)])))).Error, Is.Null);
+        var order = Guid.NewGuid();
+        var signal = new ReservationSignal(Guid.NewGuid(), order, ReservationSignalKind.Compensate, 2, Guid.NewGuid());
+
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        if (inconsistent)
+        {
+            var items = Items(materials: [new(material.Id, 2)]);
+            Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+            Assert.That((await Reserve(r => r.LockAsync(order, items with { OperationId = signal.LockOperationId }))).Error, Is.Null);
+            await database.ExecuteAsync("""
+                DELETE FROM order_reservation_materials WHERE order_id = @Order;
+                DELETE FROM order_reservations WHERE order_id = @Order;
+                """, new { Order = order });
+
+            try
+            {
+                Assert.That((await Reserve(r => r.ApplySignalAsync(signal))).Error?.Code,
+                    Is.EqualTo("RESERVATION_STOCK_UNRECONCILED"));
+                Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((2, 3)));
+                Assert.That(await database.ExecuteScalarAsync<int>(
+                    "SELECT count(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.Zero);
+                Assert.That(await database.ExecuteScalarAsync<int>(
+                    "SELECT count(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+                    new { Order = order, signal.MessageId }), Is.Zero);
+            }
+            finally
+            {
+                // Reconcile the intentionally orphaned fixture; the still-active other order holds one unit.
+                await database.ExecuteAsync("UPDATE stock SET amount = 4, reserved_amount = 1 WHERE id = @Id",
+                    new { material.Id });
+            }
+        }
+
+        var results = await Task.WhenAll(Reserve(r => r.ApplySignalAsync(signal)), Reserve(r => r.ApplySignalAsync(signal)));
+        Assert.That(results.All(result => result.Error is null && result.Reservation is null), Is.True);
+        Assert.That(await Reserve(r => r.GetAsync(order)), Is.Null);
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((4, 1)));
+        var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
+            "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
+        using var payload = JsonDocument.Parse(confirmation.Payload);
+        var message = payload.RootElement;
+        Assert.Multiple(() =>
+        {
+            Assert.That(message.GetProperty("message_id").GetGuid(), Is.EqualTo(confirmation.Id));
+            Assert.That(message.GetProperty("message_type").GetString(), Is.EqualTo("ReservationCompensated"));
+            Assert.That(message.GetProperty("order_id").GetGuid(), Is.EqualTo(order));
+            Assert.That(message.GetProperty("lock_operation_id").GetGuid(), Is.EqualTo(signal.LockOperationId));
+            Assert.That(message.GetProperty("quote_version").GetInt32(), Is.EqualTo(signal.QuoteVersion));
+            Assert.That(message.GetProperty("outcome").GetString(), Is.EqualTo("ABSENT"));
+        });
+    }
+
+    [Test]
+    public async Task CompensationForAHistoricalLockDoesNotTouchTheCurrentLock()
+    {
+        var material = await NewMaterialAsync(5);
+        var order = Guid.NewGuid();
+        var items = Items(materials: [new(material.Id, 2)]);
+        Assert.That((await Reserve(r => r.ReplaceAsync(order, items))).Error, Is.Null);
+        var oldLock = Guid.NewGuid();
+        Assert.That((await Reserve(r => r.LockAsync(order, items with { OperationId = oldLock }))).Error, Is.Null);
+        Assert.That((await Reserve(r => r.ReopenAsync(order, Guid.NewGuid(), oldLock))).Error, Is.Null);
+        var currentLock = Guid.NewGuid();
+        Assert.That((await Reserve(r => r.LockAsync(order, items with { OperationId = currentLock }))).Error, Is.Null);
+
+        var signal = new ReservationSignal(Guid.NewGuid(), order, ReservationSignalKind.Compensate, 1, oldLock);
+        var result = await Reserve(r => r.ApplySignalAsync(signal));
+        Assert.That(result.Error?.Code, Is.EqualTo("RESERVATION_LOCK_MISMATCH"));
+        var current = (await Reserve(r => r.GetAsync(order)))!;
+        Assert.That(current.Status, Is.EqualTo(ReservationStatus.Locked));
+        Assert.That(current.LockOperationId, Is.EqualTo(currentLock));
+        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((3, 2)));
+        await using var database = new NpgsqlConnection(initializerConnectionString);
+        Assert.That(await database.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM reservation_outbox WHERE order_id = @Order", new { Order = order }), Is.Zero);
+        Assert.That(await database.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM order_reservation_operations WHERE order_id = @Order AND operation_id = @MessageId",
+            new { Order = order, signal.MessageId }), Is.Zero);
     }
 
     private async Task<ServiceResponse> NewServiceAsync()

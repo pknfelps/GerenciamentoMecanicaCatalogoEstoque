@@ -6,6 +6,7 @@
 | --- | --- | --- | --- |
 | `ReservationReleased` | OS | [Esquema v1](v1/ReservationReleased.schema.json) | [JSON](v1/ReservationReleased.example.json) |
 | `ReservationReopened` | OS | [Esquema v1](v1/ReservationReopened.schema.json) | [JSON](v1/ReservationReopened.example.json) |
+| `ReservationCompensated` | OS | [Esquema v1](v1/ReservationCompensated.schema.json) | [JSON](v1/ReservationCompensated.example.json) |
 | `ReservationCompleted` | Pagamento | [Esquema v1](v1/ReservationCompleted.schema.json) | [JSON](v1/ReservationCompleted.example.json) |
 
 ## Mensagens recebidas
@@ -13,6 +14,7 @@
 - `RepairCompleted` de OS. [Esquema v1](https://github.com/pknfelps/GerenciamentoMecanicaOS/blob/develop/contracts/sqs/v1/RepairCompleted.schema.json)
 - `QuoteRejected` de Pagamento. [Esquema v1](https://github.com/pknfelps/GerenciamentoMecanicaPagamento/blob/develop/contracts/sqs/v1/QuoteRejected.schema.json)
 - `QuoteChangesRequested` de Pagamento. [Esquema v1](https://github.com/pknfelps/GerenciamentoMecanicaPagamento/blob/develop/contracts/sqs/v1/QuoteChangesRequested.schema.json)
+- `CompensateQuote` de Pagamento. [Esquema v1](https://github.com/pknfelps/GerenciamentoMecanicaPagamento/blob/develop/contracts/sqs/v1/CompensateQuote.schema.json)
 
 ## Compatibilidade
 

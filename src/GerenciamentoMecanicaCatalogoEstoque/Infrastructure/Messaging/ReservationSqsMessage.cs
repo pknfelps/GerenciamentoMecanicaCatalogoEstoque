@@ -3,7 +3,7 @@ using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 
-public enum ReservationSqsAction { Release, Reopen, Complete }
+public enum ReservationSqsAction { Release, Reopen, Complete, Compensate }
 
 public sealed record ReservationSqsMessage(SqsMessageEnvelope Envelope, ReservationSqsAction Action,
     int QuoteVersion, Guid LockOperationId, DateTimeOffset OccurredAt)
@@ -16,6 +16,7 @@ public sealed record ReservationSqsMessage(SqsMessageEnvelope Envelope, Reservat
         ReservationSqsAction.Release => ReservationSignalKind.Release,
         ReservationSqsAction.Reopen => ReservationSignalKind.Reopen,
         ReservationSqsAction.Complete => ReservationSignalKind.Complete,
+        ReservationSqsAction.Compensate => ReservationSignalKind.Compensate,
         _ => throw new ArgumentOutOfRangeException(nameof(Action))
     }, QuoteVersion, LockOperationId);
 
@@ -26,6 +27,7 @@ public sealed record ReservationSqsMessage(SqsMessageEnvelope Envelope, Reservat
             "QuoteRejected" => (ReservationSqsAction.Release, "decided_at"),
             "QuoteChangesRequested" => (ReservationSqsAction.Reopen, "decided_at"),
             "RepairCompleted" => (ReservationSqsAction.Complete, "completed_at"),
+            "CompensateQuote" => (ReservationSqsAction.Compensate, "closed_at"),
             _ => throw new JsonException("Tipo de mensagem SQS sem consumidor em Catálogo e Estoque.")
         };
         return new(envelope, action, SqsContract.PositiveInt(payload, "quote_version"),
