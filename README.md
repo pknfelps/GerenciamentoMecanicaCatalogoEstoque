@@ -2,6 +2,12 @@
 
 Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catálogo de serviços, o estoque de materiais e as reservas das ordens de serviço em seu próprio database PostgreSQL.
 
+## Participação na Saga
+
+Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resultado. Publica `ReservationReleased` na recusa, `ReservationReopened` no pedido de alteração, `ReservationCompleted` no consumo e `ReservationCompensated` na recuperação de uma emissão encerrada.
+
+[Coreografia e diagramas](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/docs/arquitetura/saga.md) · [Contratos SQS](contracts/sqs/README.md) · [Perfil local da Saga](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/local/saga/README.md)
+
 ## Execução local
 
 1. Em um database vazio com os papéis provisionados, aplique o esquema, a carga educacional e os grants na mesma transação.
