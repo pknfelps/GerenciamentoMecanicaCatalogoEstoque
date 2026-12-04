@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
-internal sealed class ReservationService(IReservationStore store, IStockRepository stock, ITransactionManager transactions) : IReservations
+internal sealed class ReservationService(IReservationStore store, IStockRepository stock, ITransactionManager transactions,
+    ILogger<ReservationService> logger) : IReservations
 {
     private static readonly ReservationError LockedReservation = new(409, "RESERVATION_LOCKED",
         "A reserva precisa estar editável.");
@@ -20,8 +21,14 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     public Task<ReservationResult> ReplaceAsync(Guid orderId, ReservationItems operation) =>
         ExecuteItemsAsync(orderId, operation, "replace", ReplaceAsync);
 
-    public Task<ReservationResult> LockAsync(Guid orderId, ReservationItems operation) =>
-        ExecuteItemsAsync(orderId, operation, "lock", LockAsync);
+    public async Task<ReservationResult> LockAsync(Guid orderId, ReservationItems operation)
+    {
+        var result = await ExecuteItemsAsync(orderId, operation, "lock", LockAsync);
+        logger.Log(result.Error is null ? LogLevel.Information : LogLevel.Warning,
+            "Bloqueio da reserva {outcome}. OS {order_id}, operação {operation_id}, código {error_code}.",
+            result.Error is null ? "confirmed" : "rejected", orderId, operation.OperationId, result.Error?.Code);
+        return result;
+    }
 
     public Task<ReservationResult> ReopenAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
         FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Editable, "reopen");
@@ -32,7 +39,35 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
     public Task<ReservationResult> CompleteAsync(Guid orderId, Guid operationId, Guid lockOperationId) =>
         FinishAsync(orderId, operationId, lockOperationId, ReservationStatus.Completed, "complete");
 
-    public Task<ReservationResult> ApplySignalAsync(ReservationSignal signal)
+    public async Task<ReservationResult> ApplySignalAsync(ReservationSignal signal)
+    {
+        ReservationResult result;
+        try
+        {
+            result = await ApplySignalCoreAsync(signal);
+        }
+        catch (Exception error)
+        {
+            LogSignal(signal, "failed", null, error.GetType().Name, LogLevel.Warning);
+            throw;
+        }
+
+        var status = result.Reservation?.Status.ToString();
+        if (result.Error is null && result.Reservation is null && signal.Kind == ReservationSignalKind.Compensate)
+            status = "ABSENT";
+
+        LogSignal(signal, result.Error is null ? "confirmed" : "retry", status, result.Error?.Code,
+            result.Error is null ? LogLevel.Information : LogLevel.Warning);
+        return result;
+    }
+
+    private void LogSignal(ReservationSignal signal, string outcome, string? status, string? errorCode, LogLevel level) =>
+        logger.Log(level,
+            "Consumo em Catálogo e Estoque {outcome}. OS {order_id}, ação {action}, mensagem {message_id}, versão {quote_version}, operação {operation_id}, reserva {reservation_status}, código {error_code}.",
+            outcome, signal.OrderId, signal.Kind.ToString(), signal.MessageId,
+            signal.QuoteVersion, signal.LockOperationId, status, errorCode);
+
+    private Task<ReservationResult> ApplySignalCoreAsync(ReservationSignal signal)
     {
         if (signal.QuoteVersion <= 0)
             return Task.FromResult(ReservationResult.Rejected(signal.OrderId, signal.MessageId,
