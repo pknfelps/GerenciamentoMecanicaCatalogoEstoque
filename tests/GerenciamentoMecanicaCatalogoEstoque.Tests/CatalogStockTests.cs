@@ -481,16 +481,28 @@ public sealed partial class CatalogStockTests
     [Test]
     public async Task ConcurrentOrdersCannotReserveTheSameAvailableStockTwice()
     {
-        var material = await NewMaterialAsync(5);
-        var initial = Items(materials: [new(material.Id, 4)]);
+        var shared = await NewMaterialAsync(5);
+        var firstExclusive = await NewMaterialAsync(3);
+        var secondExclusive = await NewMaterialAsync(3);
         var firstOrder = Guid.NewGuid();
         var secondOrder = Guid.NewGuid();
+        var firstItems = Items(materials: [new(firstExclusive.Id, 2), new(shared.Id, 4)]);
+        var secondItems = Items(materials: [new(secondExclusive.Id, 2), new(shared.Id, 4)]);
+
         var results = await Task.WhenAll(
-            Task.Run(() => Reserve(r => r.ReplaceAsync(firstOrder, initial))),
-            Task.Run(() => Reserve(r => r.ReplaceAsync(secondOrder, initial))));
-        Assert.That(results.Count(x => x.Created), Is.EqualTo(1));
-        Assert.That(results.Single(x => x.Error is not null).Error!.Code, Is.EqualTo("INSUFFICIENT_STOCK"));
-        Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((1, 4)));
+            Task.Run(() => Reserve(r => r.ReplaceAsync(firstOrder, firstItems))),
+            Task.Run(() => Reserve(r => r.ReplaceAsync(secondOrder, secondItems))));
+
+        var winner = results.Single(result => result.Created);
+        var loser = results.Single(result => !result.Created);
+        Assert.That(winner.Error, Is.Null);
+        Assert.That(loser.Error?.Code, Is.EqualTo("INSUFFICIENT_STOCK"));
+        Assert.That(await Reserve(r => r.GetAsync(loser.OrderId)), Is.Null);
+        Assert.That(await StoredBalanceAsync(shared.Id), Is.EqualTo((1, 4)));
+        Assert.That(await StoredBalanceAsync(firstExclusive.Id),
+            Is.EqualTo(winner.OrderId == firstOrder ? (1, 2) : (3, 0)));
+        Assert.That(await StoredBalanceAsync(secondExclusive.Id),
+            Is.EqualTo(winner.OrderId == secondOrder ? (1, 2) : (3, 0)));
     }
 
     [Test]
