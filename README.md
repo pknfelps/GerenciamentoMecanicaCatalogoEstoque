@@ -38,6 +38,20 @@ Uma repetição do ajuste ou bloqueio com o mesmo `operation_id` e a mesma compo
 
 Execute `dotnet test` na raiz do repositório. Por padrão, a suíte usa Docker para subir um PostgreSQL 16.15 descartável. Para usar PostgreSQL local, aponte `CATALOG_STOCK_TEST_DB_CONNECTION` para a conexão de inicialização de um database **vazio e descartável**. Defina também `CATALOG_STOCK_TEST_APP_DB_CONNECTION` para exercitar o papel de aplicação provisionado nesse database.
 
+### Cobertura de linhas
+
+Com o `dotnet-coverage` disponível e as dependências locais dos testes acima em execução, rode na raiz:
+
+```sh
+dotnet build GerenciamentoMecanicaCatalogoEstoque.slnx -c Release
+dotnet-coverage collect "dotnet test GerenciamentoMecanicaCatalogoEstoque.slnx -c Release --no-build --no-restore" --settings coverage.config.xml --output artifacts/coverage/CatalogoEstoque.cobertura.xml --output-format cobertura
+```
+
+O relatório Cobertura conta as linhas executáveis e cobertas do assembly `GerenciamentoMecanicaCatalogoEstoque`.
+O filtro exclui assemblies de teste e dependências externas. O código marcado como gerado também fica fora da medição.
+
+Para incluir os testes do SQS na coleta, defina `SAGA_SQS_TEST_MANIFEST` conforme a seção [Publicador da outbox](#publicador-da-outbox).
+
 ## Publicador da outbox
 
 Ative o publicador com `Outbox__Enabled=true`, configure `Outbox__Region` e informe os nomes das filas em `Outbox__QueueNames__ReservationReleased`, `Outbox__QueueNames__ReservationReopened`, `Outbox__QueueNames__ReservationCompleted` e `Outbox__QueueNames__ReservationCompensated`. O processo usa as credenciais AWS do workload.
