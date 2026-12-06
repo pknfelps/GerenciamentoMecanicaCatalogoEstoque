@@ -1,3 +1,4 @@
+using GerenciamentoMecanica.OpenApi;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
 using GerenciamentoMecanicaCatalogoEstoque.Application;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
@@ -63,6 +64,8 @@ builder.Services.AddScoped<IStockService, StockService>();
 builder.Services.AddScoped<IReservationStore, ReservationRepository>();
 builder.Services.AddScoped<IReservations, ReservationService>();
 builder.Services.AddHealthChecks().AddCheck<PostgreSqlHealthCheck>("postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(2));
+
+builder.Services.AddPublicOpenApi();
 
 var app = builder.Build();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
