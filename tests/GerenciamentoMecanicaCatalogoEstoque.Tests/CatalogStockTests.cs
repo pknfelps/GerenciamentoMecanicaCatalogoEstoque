@@ -92,6 +92,27 @@ public sealed partial class CatalogStockTests
             await postgres.DisposeAsync();
     }
 
+    [TestCase("/health/startup", HttpStatusCode.OK)]
+    [TestCase("/health/live", HttpStatusCode.OK)]
+    [TestCase("/health/ready", HttpStatusCode.ServiceUnavailable)]
+    public async Task ProbesDistinguishStartupAndLivenessFromPostgreSqlReadiness(string path, HttpStatusCode expected)
+    {
+        using var disconnectedHost = new TestHost("Host=127.0.0.1;Port=1;Database=catalog_stock_tests;Username=tests", reviewerTokenFile!);
+        using var probeClient = disconnectedHost.CreateClient();
+        using var response = await probeClient.GetAsync(path);
+
+        Assert.That(response.StatusCode, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task ReadinessSucceedsWithTheInitializedSchemaAndApplicationRole()
+    {
+        using var probeClient = host.CreateClient();
+        using var response = await probeClient.GetAsync("/health/ready");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+    }
+
     [Test]
     public async Task CatalogAndStockExposeTheirCrudToMechanics()
     {

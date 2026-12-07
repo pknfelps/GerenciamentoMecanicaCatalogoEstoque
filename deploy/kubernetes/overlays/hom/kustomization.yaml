@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: catalogo-estoque
+
+resources:
+  - ../../base
+
+images:
+  - name: catalogo-estoque
+    newName: 121754142617.dkr.ecr.us-east-1.amazonaws.com/mecanica/catalogo-estoque
+    newTag: pending
+
+configMapGenerator:
+  - name: catalogo-estoque-runtime
+    behavior: merge
+    literals:
+      - ASPNETCORE_ENVIRONMENT=Staging
+      - Runtime__DatabaseSecretId=/mecanica/hom/database/catalogo-estoque
+      - Runtime__JwtSecretId=/mecanica/hom/base/jwt
+      - Jwt__Issuer=mecanica-hom-auth
+      - Jwt__Audience=mecanica-hom-api
+      - Inbox__QueueName=mecanica-hom-catalogo-estoque-inbox
+      - Outbox__QueueNames__ReservationReleased=mecanica-hom-os-inbox
+      - Outbox__QueueNames__ReservationReopened=mecanica-hom-os-inbox
+      - Outbox__QueueNames__ReservationCompensated=mecanica-hom-os-inbox
+      - Outbox__QueueNames__ReservationCompleted=mecanica-hom-pagamento-inbox

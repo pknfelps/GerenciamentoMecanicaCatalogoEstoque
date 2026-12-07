@@ -20,9 +20,21 @@ Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resul
    Para desenvolvimento com um único usuário local, aplique `sql/Init.sql` na transação como proprietário do database.
 
 2. Configure `ConnectionStrings__DefaultConnection` com o papel `mecanica_catalogo_estoque_app` e `Jwt__Issuer`, `Jwt__Audience` e `Jwt__Key` com os valores do ambiente. O serviço valida os tokens HS256 da AuthFunction nas rotas operacionais nesta etapa.
-3. Execute `dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque` com o SDK .NET 10. Os endpoints `/health/live` e `/health/ready` verificam o processo e a conexão com o PostgreSQL, respectivamente.
+3. Execute `dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque` com o SDK .NET 10. Use `/health/startup` para confirmar que a configuração inicial foi carregada e `/health/live` para verificar o processo. A rota `/health/ready` confere o acesso às tabelas de catálogo, saldo, reservas e outbox no PostgreSQL.
 
 As operações de `/Catalog` e `/Stock` usam o perfil `Mechanic` e preservam as rotas e formatos da API. As operações `DELETE` inativam os cadastros e os removem das consultas operacionais. Itens inativos podem permanecer em reservas existentes e ficam indisponíveis para inclusões e aumentos.
+
+## Imagem e Kubernetes
+
+~~~bash
+docker build -t mecanica/catalogo-estoque:local .
+kubectl kustomize deploy/kubernetes/overlays/hom
+kubectl kustomize deploy/kubernetes/overlays/prd
+~~~
+
+Os overlays usam o namespace e o ServiceAccount `catalogo-estoque`. O deploy substitui `pending` pelo digest publicado em `mecanica/catalogo-estoque`. A API HTTP, o consumidor SQS e o publicador da outbox executam no mesmo Deployment. O ConfigMap define o nome da fila de entrada e os destinos de publicação por ambiente.
+
+A aplicação lê os Secrets `/mecanica/<ambiente>/database/catalogo-estoque` e `/mecanica/<ambiente>/base/jwt` via Pod Identity. A imagem usa a CA regional do RDS para validar o certificado e o hostname do PostgreSQL. O comando `--resume-outbox` carrega somente a credencial de banco.
 
 ## Reservas
 
