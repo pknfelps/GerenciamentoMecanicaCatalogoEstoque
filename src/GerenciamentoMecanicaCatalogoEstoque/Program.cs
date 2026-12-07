@@ -1,5 +1,6 @@
 using GerenciamentoMecanica.OpenApi;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
+using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Configuration;
 using GerenciamentoMecanicaCatalogoEstoque.Application;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Messaging;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
@@ -25,6 +26,7 @@ if (resumeOutbox)
     Environment.ExitCode = await OutboxRegistration.ResumeAsync(args, configuration);
     return;
 }
+await AwsRuntimeSecrets.ConfigureAsync(configuration);
 var connection = configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
 var issuer = configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer not configured.");
@@ -72,6 +74,7 @@ app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapHealthChecks("/health/startup", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
 app.Run();
