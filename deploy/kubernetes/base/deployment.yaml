@@ -20,8 +20,14 @@ spec:
         app.kubernetes.io/name: catalogo-estoque
     spec:
       serviceAccountName: catalogo-estoque
+      volumes:
+        - name: internal-service-tls
+          secret:
+            secretName: internal-service-tls
+            defaultMode: 0440
       securityContext:
         runAsNonRoot: true
+        fsGroup: 1654
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -30,9 +36,15 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: https
+              containerPort: 8443
           envFrom:
             - configMapRef:
                 name: catalogo-estoque-runtime
+          volumeMounts:
+            - name: internal-service-tls
+              mountPath: /var/run/secrets/mecanica/internal-tls
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
