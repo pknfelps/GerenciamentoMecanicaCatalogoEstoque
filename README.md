@@ -22,6 +22,8 @@ Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resul
 2. Configure `ConnectionStrings__DefaultConnection` com o papel `mecanica_catalogo_estoque_app` e `Jwt__Issuer`, `Jwt__Audience` e `Jwt__Key` com os valores do ambiente. O serviço valida os tokens HS256 da AuthFunction nas rotas operacionais nesta etapa.
 3. Execute `dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque` com o SDK .NET 10. Use `/health/startup` para confirmar que a configuração inicial foi carregada e `/health/live` para verificar o processo. A rota `/health/ready` confere o acesso às tabelas de catálogo, saldo, reservas e outbox no PostgreSQL.
 
+O workflow de deploy usa os SQLs deste repositório, na mesma revisão da aplicação, para rodar o Job PostgreSQL antes do rollout. O Job aplica `sql/Init.sql` e `sql/GrantApplicationAccess.sql` com o papel de inicialização e executa `sql/VerifyReadiness.sql` com o papel de aplicação. Ao alterar a consulta de readiness da aplicação, atualize a verificação SQL junto.
+
 As operações de `/Catalog` e `/Stock` usam o perfil `Mechanic` e preservam as rotas e formatos da API. As operações `DELETE` inativam os cadastros e os removem das consultas operacionais. Itens inativos podem permanecer em reservas existentes e ficam indisponíveis para inclusões e aumentos.
 
 ## Imagem e Kubernetes
