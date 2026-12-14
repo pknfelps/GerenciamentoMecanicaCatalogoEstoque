@@ -87,3 +87,8 @@ Ative o consumidor com `Inbox__Enabled=true`, `Inbox__Region` e `Inbox__QueueNam
 Em `CompensateQuote`, o bloqueio correspondente volta a `EDITABLE` e mantém os itens e o saldo reservado. A confirmação `ReservationCompensated` informa `REOPENED` ou, se a reserva estiver ausente e o estoque reservado estiver reconciliado com as reservas ativas, `ABSENT`. Bloqueios divergentes ou saldo sem confirmação seguem as tentativas do consumidor e a fila de falhas.
 
 O consumidor usa long polling e confirma a mensagem após aplicar a transação ou identificar que o evento já foi processado ou superado. Mensagens que aguardam uma etapa e mensagens inválidas seguem a visibilidade e o redrive configurados na fila. Use `SAGA_SQS_TEST_MANIFEST` para testar com o perfil local da Saga.
+
+
+## Descarte
+
+O fluxo manual de remoção de workloads e recursos próprios está descrito em [Descarte do ambiente](deploy/DESTROY.md).
