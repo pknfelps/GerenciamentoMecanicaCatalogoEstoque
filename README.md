@@ -4,7 +4,7 @@ Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catál
 
 ## Topologia e propriedade
 
-[Topologia e propriedade dos recursos da Fase 4](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/c46a44eff6b198a08edb62f0ee91141c5872dcda/docs/arquitetura/topologia.md).
+[Visão geral da arquitetura](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/docs/arquitetura/README.md) · [Topologia e propriedade](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/docs/arquitetura/topologia.md) · [Integrações HTTP/SQS](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/docs/arquitetura/integracoes.md) · [Guia de SQS local e resultados](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/local/saga/README.md).
 
 Este repositório mantém o workload de `catalogo-estoque`, schema/carga e outbox em `mecanica_catalogo_estoque`, além da entrada SQS e DLQ. BancoDados provisiona RDS/database/papéis; Infraestrutura mantém cluster, namespace, Pod Identity e ingresso. O serviço aplica seu schema pelo Job do próprio deploy.
 
@@ -12,7 +12,7 @@ Este repositório mantém o workload de `catalogo-estoque`, schema/carga e outbo
 
 Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resultado. Publica `ReservationReleased` na recusa, `ReservationReopened` no pedido de alteração, `ReservationCompleted` no consumo e `ReservationCompensated` na recuperação de uma emissão encerrada.
 
-[Coreografia e diagramas](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/docs/arquitetura/saga.md) · [Contratos SQS](contracts/sqs/README.md) · [Perfil local da Saga](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/2fdaf555630d2f244d80e1e48ff5a91971c50f6a/local/saga/README.md)
+[Coreografia e diagramas](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/docs/arquitetura/saga.md) · [Contratos SQS](contracts/sqs/README.md) · [Perfil local da Saga](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/db2161810222b800d02b17382695a87affbfb2b2/local/saga/README.md)
 
 ## Execução local
 
