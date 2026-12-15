@@ -32,7 +32,7 @@ O host de consulta foi executado em nova instância temporária após a coleta, 
 
 Os casos `TerminalReservationsKeepBothReferencesAndTheirOriginalPrices(True,Completed)` e `(False,Released)` verificam os itens históricos e tentam excluir fisicamente o serviço/material referenciados. A exclusão foi bloqueada pelas constraints esperadas, mas o PostgreSQL 18.3 retornou SQLSTATE **23001**, enquanto o teste exige **23503** (`ForeignKeyViolation`).
 
-As diferenças reportadas foram os dois códigos por caso; as constraints esperadas são `order_reservation_services_service_id_fkey` e `order_reservation_materials_material_id_fkey`. A suíte permaneceu falha. É necessário conferir na referência PostgreSQL 16.15 antes de concluir se há ajuste de compatibilidade a realizar; o resultado não foi tratado como regressão comprovada da regra de reserva nem como aprovação do teste.
+As diferenças reportadas foram os dois códigos por caso; as constraints esperadas são `order_reservation_services_service_id_fkey` e `order_reservation_materials_material_id_fkey`. A seleção nativa permanece registrada como falha; a conferência posterior com PostgreSQL 16.15 está descrita abaixo, sem modificar ou apagar esse resultado inicial.
 
 ## Arquivos e reprodução
 
@@ -54,6 +54,29 @@ O resumo versionado preserva a rastreabilidade. Os arquivos completos são resul
 
 ## Aceite pendente
 
-O README segue o modelo e documenta a propriedade dos dados, reserva/valores, coreografia, configuração, chamadas locais, contratos, operação e guia SQS. Permanecem pendentes a conferência das falhas na versão PostgreSQL de referência, suíte completa SQS/outbox, coleta aprovada de cobertura e vínculos definitivos de release/OpenAPI/deploy em Hom.
+O README segue o modelo e documenta a propriedade dos dados, reserva/valores, coreografia, configuração, chamadas locais, contratos, operação e guia SQS. A conferência na referência PostgreSQL, a suíte completa SQS/outbox e a coleta aprovada de cobertura foram atendidas na revalidação abaixo. Permanecem pendentes os vínculos definitivos de release/OpenAPI/deploy em Hom.
 
-O manifesto local é carregado pelas suítes; o host não configura endpoint/CA automaticamente a partir de `SAGA_SQS_TEST_MANIFEST`. O emulador e um host avulso conectado a ele não foram exercitados nesta rodada. Postman/Swagger seguem REQ-11-09/REQ-11-10. A REQ-11-04 fica em revisão, sem push, PR, acompanhamento de CI ou operação AWS.
+O manifesto local é carregado pelas suítes; o host não configura endpoint/CA automaticamente a partir de `SAGA_SQS_TEST_MANIFEST`. O emulador foi exercitado na revalidação; um host avulso conectado a ele continua fora do percurso verificado. Postman/Swagger seguem REQ-11-09/REQ-11-10. A REQ-11-04 fica em revisão pelos aceites de entrega, sem push, PR, acompanhamento de CI ou operação AWS.
+
+## Revalidação completa com Docker — 15/12/2026
+
+Código verificado: `e6e7d345c9c828b6430f4661c2cb80bcc628134c`. Docker engine 29.6.1, PostgreSQL **16.15** criado pelo Testcontainers, sem as conexões externas de teste, e perfil central SQS com `--include-email --smoke`. O smoke aprovou envio/recebimento/confirmação, DLQ após cinco recebimentos e redrive. Os testes usaram as credenciais temporárias e a CA do manifesto sem desabilitar a validação TLS.
+
+Resultado da solução completa, **sem filtro**: **110 aprovados, zero falhos e zero ignorados**. Cobertura de produção: **1.267/1.520 linhas, 83,36%**, com `coverage.config.xml` e `dotnet-coverage` 18.8.0. Inclui os dois casos de referências históricas, os testes de outbox e a categoria `AwsEmulator`. Os casos Completed/Released aprovaram o SQLSTATE esperado na versão de referência; não foi necessário alterar aplicação, SQL ou testes. A rodada no 18.3 não constitui certificação de suporte dessa versão.
+
+```powershell
+# Na raiz de Infraestrutura, antes de iniciar consumidores:
+python local/saga/sqs.py up --include-email --smoke
+# Na raiz de Catálogo e Estoque, com o perfil preparado:
+Remove-Item Env:CATALOG_STOCK_TEST_DB_CONNECTION,Env:CATALOG_STOCK_TEST_APP_DB_CONNECTION -ErrorAction SilentlyContinue
+$env:SAGA_SQS_TEST_MANIFEST = (Resolve-Path ../GerenciamentoMecanicaInfraestrutura/.aws-emulator/saga/endpoints.json).Path
+dotnet-coverage collect 'dotnet test GerenciamentoMecanicaCatalogoEstoque.slnx -c Release --logger trx --results-directory artifacts/req-11-04/docker-20261215/test-results' --settings coverage.config.xml --output artifacts/req-11-04/docker-20261215/catalogo-estoque.cobertura.xml --output-format cobertura
+# Na raiz de Infraestrutura, depois da suíte:
+python local/saga/sqs.py down
+```
+
+Imagem PostgreSQL: `postgres@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d`. Imagem local do AWS Emulator: `sha256:a92e4bd5d864daa2ae084edd1ac11803804eed9867c439ede4a5a77c211e327f`, construída pelo inicializador da revisão de Infraestrutura `89ac6be7aa8e2ab5b0879ac2eb2869c9be5e7532`.
+
+TRX, log original, Cobertura XML e `verification-docker.json` em `artifacts/req-11-04/docker-20261215/`, ignorados pelo Git. Log do preparo/smoke/encerramento em `Infraestrutura/artifacts/validacao-docker-20261215/`. Os containers PostgreSQL foram encerrados pela suíte; o perfil SQS de Catálogo foi encerrado antes de preparar a rodada de OS. Relatórios da execução nativa falha foram preservados.
+
+O aceite local da suíte completa e do mínimo de cobertura está atendido. O comando documentado conecta os componentes do serviço ao transporte local, incluindo repetição, DLQ e redrive; não comprova integração com a conta AWS ou deploy em Hom.

@@ -225,7 +225,7 @@ $env:CATALOG_STOCK_TEST_APP_DB_CONNECTION = "Host=127.0.0.1;Port=$env:PGPORT;Dat
 dotnet test GerenciamentoMecanicaCatalogoEstoque.slnx -c Release --filter 'FullyQualifiedName!~OutboxPublisherTests&TestCategory!=AwsEmulator' --logger 'trx;LogFileName=catalogo-local.trx' --results-directory artifacts/test-results/catalogo-local
 ```
 
-A fixture instala schema/grants. Uma nova execução precisa de outro database vazio; remova as duas variáveis da sessão para voltar ao Testcontainers. O filtro exclui explicitamente a classe de outbox e a categoria SQS. Na rodada local com PostgreSQL 18.3 houve duas divergências de SQLSTATE nos testes de exclusão de itens reservados; consulte o registro abaixo. A versão de referência 16.15 não foi executada nessa rodada.
+A fixture instala schema/grants. Uma nova execução precisa de outro database vazio; remova as duas variáveis da sessão para voltar ao Testcontainers. O filtro exclui explicitamente a classe de outbox e a categoria SQS e não substitui a suíte completa. A rodada inicial com PostgreSQL 18.3 teve duas divergências de SQLSTATE; a revalidação completa com Docker/PostgreSQL 16.15 e SQS local aprovou todos os casos, sem alterar as asserções. Use a versão de referência para reproduzir o aceite; consulte o registro abaixo.
 
 ### Cobertura e recuperação
 
@@ -249,13 +249,15 @@ Em AWS, o comando carrega somente o Secret de banco, sem exigir JWT. O publicado
 
 [Registro da verificação da REQ-11-04](docs/evidencias/req-11-04-verificacao-local.md) identifica a seleção executada, falhas, versões, probes/consultas e contrato gerado. Artefatos completos locais em `artifacts/req-11-04/`, ignorados pelo Git.
 
+A revalidação completa, sem filtro de testes, aprovou **110 testes, zero falhos e zero ignorados**, com **83,36% de cobertura** (1.267/1.520 linhas). Inclui outbox e consumo/publicação no SQS local; os relatórios estão separados da seleção inicial em `artifacts/req-11-04/docker-20261215/`.
+
 | Evidência da entrega | Estado |
 | --- | --- |
 | Release/tag/commit integrado | Pendente de publicação da versão entregue. |
-| Testes/cobertura preservados | Pendente da suíte completa na versão de referência, resolução/conferência das divergências e vínculo à release. A rodada local registra as duas falhas sem aceite. |
+| Testes/cobertura preservados | Suíte local completa aprovada com PostgreSQL 16.15/SQS, 110 testes e 83,36%. Falta preservar os relatórios vinculados à release entregue. |
 | OpenAPI da release | Geração local conferida; falta preservar o artefato da revisão publicada. |
 | Deploy em Hom | Pendente do vínculo com SHA integrado/testado, digest, ambiente, execução/tentativa e rollout. O workflow publica `service-deploy.json`. |
-| Integração SQS | Não executada nesta rodada sem Docker; endpoint/URLs/credenciais/CA e comandos das suítes estão documentados. Host avulso com CA do emulador não foi validado. |
+| Integração SQS | Componentes reais de consumo/publicação aprovados nas suítes com manifesto, endpoint/URLs/credenciais/CA locais. Host avulso com CA do emulador não foi validado. |
 | Postman/Swagger central | Pendentes das REQ-11-09/REQ-11-10. |
 
 O [modelo/checklist comuns](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/89ac6be7aa8e2ab5b0879ac2eb2869c9be5e7532/docs/documentacao/README.md) orienta a conferência. Links de Infraestrutura fixam o commit local revisado e dependem de sua publicação no GitHub. A tarefa permanece em revisão enquanto faltarem os aceites e os vínculos da versão entregue.
