@@ -25,3 +25,4 @@ configMapGenerator:
       - Outbox__QueueNames__ReservationReopened=mecanica-prd-os-inbox
       - Outbox__QueueNames__ReservationCompensated=mecanica-prd-os-inbox
       - Outbox__QueueNames__ReservationCompleted=mecanica-prd-pagamento-inbox
+      - Runtime__Environment=prd

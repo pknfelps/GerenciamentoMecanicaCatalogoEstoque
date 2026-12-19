@@ -254,10 +254,16 @@ A revalidação completa, sem filtro de testes, aprovou **110 testes, zero falho
 | Evidência da entrega | Estado |
 | --- | --- |
 | Release/tag/commit integrado | Pendente de publicação da versão entregue. |
-| Testes/cobertura preservados | Suíte local completa aprovada com PostgreSQL 16.15/SQS, 110 testes e 83,36%. Falta preservar os relatórios vinculados à release entregue. |
+| Testes/cobertura preservados | Suíte local completa aprovada na REQ-10-02 com PostgreSQL 16.15/SQS, 121 testes e 84,91%. Falta preservar os relatórios vinculados à release entregue. |
 | OpenAPI da release | Geração local conferida; falta preservar o artefato da revisão publicada. |
 | Deploy em Hom | Pendente do vínculo com SHA integrado/testado, digest, ambiente, execução/tentativa e rollout. O workflow publica `service-deploy.json`. |
 | Integração SQS | Componentes reais de consumo/publicação aprovados nas suítes com manifesto, endpoint/URLs/credenciais/CA locais. Host avulso com CA do emulador não foi validado. |
 | Postman/Swagger central | Pendentes das REQ-11-09/REQ-11-10. |
 
 O [modelo/checklist comuns](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/89ac6be7aa8e2ab5b0879ac2eb2869c9be5e7532/docs/documentacao/README.md) orienta a conferência. Links de Infraestrutura fixam o commit local revisado e dependem de sua publicação no GitHub. A tarefa permanece em revisão enquanto faltarem os aceites e os vínculos da versão entregue.
+
+## Instrumentação dos fluxos HTTP
+
+Verificação local atual da REQ-10-02: **121 testes completos aprovados, zero falhos/ignorados; 84,91% de cobertura**.
+
+O [guia de observabilidade](docs/observabilidade.md) descreve identidade, configuração OTLP, propagação W3C, sanitização, testes completos e o aceite integrado da próxima subida de Hom. [Evidência da REQ-10-02](docs/evidencias/req-10-02.md).

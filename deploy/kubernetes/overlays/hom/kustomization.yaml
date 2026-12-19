@@ -25,3 +25,4 @@ configMapGenerator:
       - Outbox__QueueNames__ReservationReopened=mecanica-hom-os-inbox
       - Outbox__QueueNames__ReservationCompensated=mecanica-hom-os-inbox
       - Outbox__QueueNames__ReservationCompleted=mecanica-hom-pagamento-inbox
+      - Runtime__Environment=hom

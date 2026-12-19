@@ -1,3 +1,4 @@
+using GerenciamentoMecanica.Observability;
 using GerenciamentoMecanica.OpenApi;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Authentication;
 using GerenciamentoMecanicaCatalogoEstoque.Infrastructure.Configuration;
@@ -26,6 +27,7 @@ if (resumeOutbox)
     Environment.ExitCode = await OutboxRegistration.ResumeAsync(args, configuration);
     return;
 }
+builder.AddServiceObservability("mecanica-catalogo-estoque");
 await AwsRuntimeSecrets.ConfigureAsync(configuration);
 var connection = configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
@@ -74,9 +76,9 @@ app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-app.MapHealthChecks("/health/startup", new HealthCheckOptions { Predicate = _ => false });
-app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
-app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
+app.MapHealthChecks("/health/startup", new HealthCheckOptions { Predicate = _ => false }).DisableHttpMetrics();
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).DisableHttpMetrics();
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).DisableHttpMetrics();
 app.Run();
 
 public partial class Program { }
