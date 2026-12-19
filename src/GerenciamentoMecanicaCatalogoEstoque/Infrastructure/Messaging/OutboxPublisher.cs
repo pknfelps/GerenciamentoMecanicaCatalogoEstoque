@@ -1,3 +1,4 @@
+using GerenciamentoMecanica.Observability;
 using Amazon.Runtime;
 using Amazon.SQS;
 using Amazon.SQS.Model;
@@ -19,7 +20,7 @@ public sealed class OutboxPublisher(NpgsqlDataSource dataSource, IAmazonSQS sqs,
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var message = await connection.QuerySingleOrDefaultAsync<Row>(new CommandDefinition("""
-            SELECT message_id AS "Id", order_id AS "OrderId", message_type AS "Type", payload::text AS "Body", attempt_count AS "AttemptCount"
+            SELECT message_id AS "Id", order_id AS "OrderId", message_type AS "Type", payload::text AS "Body", attempt_count AS "AttemptCount", trace_parent AS "TraceParent"
             FROM reservation_outbox WHERE status = 'PENDING' AND next_attempt_at <= @Now
             ORDER BY next_attempt_at, created_at, message_id
             LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -27,29 +28,39 @@ public sealed class OutboxPublisher(NpgsqlDataSource dataSource, IAmazonSQS sqs,
         if (message is null)
             return false;
 
-        // Keep the lock until the bounded send and state update complete so concurrent workers skip this row.
-        var error = await SendAsync(message, cancellationToken);
-        var attempts = message.AttemptCount + 1;
-        var now = clock.GetUtcNow().UtcDateTime;
-        var status = error is null ? "PUBLISHED" : attempts >= MaxAttempts ? "FAILED" : "PENDING";
-        var nextAttempt = status == "PENDING" ? now.AddSeconds(1 << (attempts - 1)) : now;
-        await connection.ExecuteAsync(new CommandDefinition("""
-            UPDATE reservation_outbox
-            SET status = @Status, attempt_count = @Attempts, next_attempt_at = @NextAttempt,
-                published_at = @PublishedAt, last_error = @Error
-            WHERE message_id = @Id
-            """, new
+        using var activity = OutboxTelemetry.StartAttempt(message.TraceParent, message.Id, message.OrderId, message.AttemptCount + 1);
+        try
         {
-            message.Id, Status = status, Attempts = attempts, NextAttempt = nextAttempt,
-            PublishedAt = error is null ? now : (DateTime?)null, Error = error
-        }, transaction, cancellationToken: cancellationToken));
-        await transaction.CommitAsync(cancellationToken);
+            // Keep the lock until the bounded send and state update complete so concurrent workers skip this row.
+            var error = await SendAsync(message, cancellationToken);
+            var attempts = message.AttemptCount + 1;
+            var now = clock.GetUtcNow().UtcDateTime;
+            var status = error is null ? "PUBLISHED" : attempts >= MaxAttempts ? "FAILED" : "PENDING";
+            var nextAttempt = status == "PENDING" ? now.AddSeconds(1 << (attempts - 1)) : now;
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE reservation_outbox
+                SET status = @Status, attempt_count = @Attempts, next_attempt_at = @NextAttempt,
+                    published_at = @PublishedAt, last_error = @Error
+                WHERE message_id = @Id
+                """, new
+            {
+                message.Id, Status = status, Attempts = attempts, NextAttempt = nextAttempt,
+                PublishedAt = error is null ? now : (DateTime?)null, Error = error
+            }, transaction, cancellationToken: cancellationToken));
+            await transaction.CommitAsync(cancellationToken);
 
-        var level = error is null ? LogLevel.Information : LogLevel.Warning;
-        logger.Log(level,
-            "Publicação SQS {outcome}. OS {order_id}, evento {message_type}, mensagem {message_id}, tentativa {attempt}, código {error_code}.",
-            status, message.OrderId, message.Type, message.Id, attempts, error);
-        return true;
+            var level = error is null ? LogLevel.Information : LogLevel.Warning;
+            logger.Log(level,
+                "Publicação SQS {outcome}. OS {order_id}, evento {message_type}, mensagem {message_id}, tentativa {attempt}, código {error_code}.",
+                status, message.OrderId, message.Type, message.Id, attempts, error);
+            OutboxTelemetry.Finish(activity, error is null);
+            return true;
+        }
+        catch
+        {
+            OutboxTelemetry.Finish(activity, accepted: false);
+            throw;
+        }
     }
 
     public static async Task<bool> ResumeAsync(NpgsqlDataSource dataSource, Guid messageId, TimeProvider clock,
@@ -79,7 +90,8 @@ public sealed class OutboxPublisher(NpgsqlDataSource dataSource, IAmazonSQS sqs,
             var response = await sqs.SendMessageAsync(new SendMessageRequest
             {
                 QueueUrl = destination.QueueUrl,
-                MessageBody = message.Body
+                MessageBody = message.Body,
+                MessageAttributes = new() { ["traceparent"] = new MessageAttributeValue { DataType = "String", StringValue = message.TraceParent } }
             }, timeout.Token);
             return string.IsNullOrWhiteSpace(response.MessageId) ? "SqsSemConfirmacao" : null;
         }
@@ -94,5 +106,5 @@ public sealed class OutboxPublisher(NpgsqlDataSource dataSource, IAmazonSQS sqs,
         }
     }
 
-    private sealed record Row(Guid Id, Guid OrderId, string Type, string Body, int AttemptCount);
+    private sealed record Row(Guid Id, Guid OrderId, string Type, string Body, int AttemptCount, string TraceParent);
 }
