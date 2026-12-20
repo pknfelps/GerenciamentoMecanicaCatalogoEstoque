@@ -1,0 +1,31 @@
+{
+  "owner": "CatalogoEstoque",
+  "verified_on": "2026-12-19",
+  "reports": [
+    {
+      "file": "felip_DESKTOP-MPSPDMS_2026-12-19_14_58_06_net10.0.trx",
+      "sha256": "3d2d8ac5a11b7be956a50cc8475848ebe6396f6893bdf020b4c4ec0015c47451",
+      "assemblies": [
+        "GerenciamentoMecanicaCatalogoEstoque.Tests.dll"
+      ],
+      "total": 132,
+      "passed": 132,
+      "failed": 0,
+      "skipped": 0
+    }
+  ],
+  "coverage": {
+    "covered": 1494,
+    "valid": 1756,
+    "percent": 85.08
+  },
+  "source_hashes": {
+    "src/Shared/OutboxTelemetry.cs": "f50137d8c8551cd754be40152487102df62a06e131c5c7107cb27abf018750e1",
+    "src/Shared/ServiceTelemetry.cs": "ed9aed7aae11a37373c2a51f4447fd1a39b4f4577b096db863c0b64633077b02",
+    "tests/GerenciamentoMecanicaCatalogoEstoque.Tests/OutboxTraceTests.cs": "8f56473da192a137c0772278414f8995397b7b39e2d95efaf9163ceaae870864"
+  },
+  "sqs_observed_message_types": [
+    "ReservationCompleted",
+    "ReservationReleased"
+  ]
+}

@@ -1,3 +1,4 @@
+using GerenciamentoMecanica.Observability;
 using Dapper;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
@@ -157,9 +158,9 @@ internal sealed class ReservationRepository(IDbConnection connection, DbTransact
             fields["outcome"] = outcome;
         var payload = JsonSerializer.Serialize(fields);
         return Database.ExecuteAsync("""
-            INSERT INTO reservation_outbox (message_id, order_id, message_type, payload)
-            VALUES (@MessageId, @OrderId, @MessageType, CAST(@Payload AS jsonb));
-            """, new { MessageId = messageId, OrderId = orderId, MessageType = messageType, Payload = payload }, Transaction);
+            INSERT INTO reservation_outbox (message_id, order_id, message_type, trace_parent, payload)
+            VALUES (@MessageId, @OrderId, @MessageType, @TraceParent, CAST(@Payload AS jsonb));
+            """, new { MessageId = messageId, OrderId = orderId, MessageType = messageType, Payload = payload, TraceParent = OutboxTelemetry.Capture() }, Transaction);
     }
 
     private sealed record ReservationHeader(string Status, Guid? LockOperationId);

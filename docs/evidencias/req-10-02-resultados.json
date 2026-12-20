@@ -1,0 +1,44 @@
+{
+  "requirement": "REQ-10-02",
+  "scope": "Catálogo e Estoque",
+  "completion_date": "2026-12-19",
+  "full_suite": [
+    {
+      "total": 121,
+      "executed": 121,
+      "passed": 121,
+      "failed": 0,
+      "notExecuted": 0
+    }
+  ],
+  "coverage": {
+    "covered": 1457,
+    "valid": 1716,
+    "line_rate": 0.8490675990675991,
+    "packages": [
+      {
+        "line-rate": "0.8490675990675991",
+        "branch-rate": "0.7019681349578257",
+        "complexity": "1171",
+        "name": "GerenciamentoMecanicaCatalogoEstoque"
+      }
+    ]
+  },
+  "shared_source_sha256": "2b0ed5420110993ca690961450841c4b9971fd544abc24d6d3ecb98da36bb832",
+  "shared_tests_sha256": "97cad2d8bfa52f4c13f66603e9445b58e734b7b74e6f59b306fc70cd39bf07e9",
+  "manifest_validation": [
+    {
+      "component": "catalogo-estoque",
+      "environment": "hom",
+      "result": "passed"
+    },
+    {
+      "component": "catalogo-estoque",
+      "environment": "prd",
+      "result": "passed"
+    }
+  ],
+  "console_log_examples_from_trx": [],
+  "wire_payloads": "OTLP protobuf received and asserted in loopback; raw payloads not archived",
+  "hom_newrelic": "pending integrated environment; no external ingestion claimed"
+}
