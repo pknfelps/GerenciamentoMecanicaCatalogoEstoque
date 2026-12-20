@@ -2,6 +2,7 @@ using GerenciamentoMecanicaCatalogoEstoque.Domain.Exceptions;
 using Microsoft.AspNetCore.Mvc;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Exceptions;
 using System.Diagnostics;
+using GerenciamentoMecanica.Observability;
 using Npgsql;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Middleware
@@ -26,6 +27,7 @@ namespace GerenciamentoMecanicaCatalogoEstoque.Middleware
             }
             catch (ApplicationBaseException exception)
             {
+                if (GetStatusCode(exception) >= 500) OperationSignals.Record("reservation.request", "technical_failure", logger: Logger);
                 Logger.LogWarning(
                     "Erro de aplicação tratado. StatusCode: {StatusCode}. ExceptionType: {ExceptionType}. RequestId: {RequestId}. TraceId: {TraceId}. HttpMethod: {HttpMethod}. Route: {Route}",
                     GetStatusCode(exception),
@@ -60,6 +62,7 @@ namespace GerenciamentoMecanicaCatalogoEstoque.Middleware
             }
             catch (Exception exception)
             {
+                OperationSignals.Record("reservation.request", "technical_failure", logger: Logger);
                 Logger.LogError(
                     "Erro inesperado durante a requisição. StatusCode: {StatusCode}. ExceptionType: {ExceptionType}. RequestId: {RequestId}. TraceId: {TraceId}. HttpMethod: {HttpMethod}. Route: {Route}",
                     StatusCodes.Status500InternalServerError,

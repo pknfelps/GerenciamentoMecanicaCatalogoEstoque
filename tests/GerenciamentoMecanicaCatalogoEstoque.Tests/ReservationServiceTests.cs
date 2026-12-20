@@ -1,3 +1,5 @@
+using GerenciamentoMecanica.Observability;
+using GerenciamentoMecanica.SignalTesting;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
 using GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 using GerenciamentoMecanicaCatalogoEstoque.Domain.Stock;
@@ -5,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Tests;
 
+[NonParallelizable]
 public sealed class ReservationServiceTests
 {
     [Test]
@@ -89,6 +92,19 @@ public sealed class ReservationServiceTests
         });
     }
 
+    [Test]
+    public void FailedCompensationCommitEmitsTechnicalFailureWithoutSuccessfulCompensation()
+    {
+        using var signals = new SignalRecording();
+        var order = Guid.NewGuid(); var lockId = Guid.NewGuid();
+        var storage = new ReservationStorage { Current = new(order, ReservationStatus.Locked, lockId, [], []), FailCommit = true };
+        var service = new ReservationService(storage, storage, storage, NullLogger<ReservationService>.Instance);
+        Assert.ThrowsAsync<IOException>(async () => await service.ApplySignalAsync(new(Guid.NewGuid(), order, ReservationSignalKind.Compensate, 2, lockId)));
+        Assert.That(signals.Count(OperationSignals.Events, "reservation.compensate", "compensated"), Is.Zero);
+        Assert.That(signals.Count(OperationSignals.TechnicalFailures, "reservation.compensate"), Is.EqualTo(1));
+        signals.Evidence("reservation-compensation-commit-failure");
+    }
+
     private sealed class ReservationStorage : IReservationStore, IStockRepository, ITransactionManager
     {
         public Reservation? Current { get; set; }
@@ -131,6 +147,12 @@ public sealed class ReservationServiceTests
         public Task<int> DeleteMaterial(Guid materialId) => throw new NotSupportedException();
 
         public Task ExecuteInTransaction(Func<Task> operation) => operation();
-        public Task<T> ExecuteInTransaction<T>(Func<Task<T>> operation) => operation();
+        public bool FailCommit { get; init; }
+        public async Task<T> ExecuteInTransaction<T>(Func<Task<T>> operation)
+        {
+            var result = await operation();
+            if (FailCommit) throw new IOException("PRIVATE_COMMIT_FAILURE");
+            return result;
+        }
     }
 }

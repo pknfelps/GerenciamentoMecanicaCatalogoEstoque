@@ -1,6 +1,7 @@
 using GerenciamentoMecanicaCatalogoEstoque.Application.Persistence;
 using GerenciamentoMecanicaCatalogoEstoque.Domain.Stock;
 using System.Text.Json;
+using GerenciamentoMecanica.Observability;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Application.Reservations;
 
@@ -48,6 +49,9 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
         }
         catch (Exception error)
         {
+            OperationSignals.Record(signal.Kind == ReservationSignalKind.Compensate ? "reservation.compensate" : "reservation.consume",
+                "technical_failure", orderId: signal.OrderId, messageId: signal.MessageId,
+                operationId: signal.LockOperationId, quoteVersion: signal.QuoteVersion, logger: logger);
             LogSignal(signal, "failed", null, error.GetType().Name, LogLevel.Warning);
             throw;
         }
@@ -56,6 +60,10 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
         if (result.Error is null && result.Reservation is null && signal.Kind == ReservationSignalKind.Compensate)
             status = "ABSENT";
 
+        if (result.Error is not null)
+            OperationSignals.Record(signal.Kind == ReservationSignalKind.Compensate ? "reservation.compensate" : "reservation.consume",
+                "retry_scheduled", orderId: signal.OrderId, messageId: signal.MessageId,
+                operationId: signal.LockOperationId, quoteVersion: signal.QuoteVersion, logger: logger);
         LogSignal(signal, result.Error is null ? "confirmed" : "retry", status, result.Error?.Code,
             result.Error is null ? LogLevel.Information : LogLevel.Warning);
         return result;
@@ -105,9 +113,11 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
             current => apply(orderId, current, normalized));
     }
 
-    private Task<ReservationResult> ExecuteAsync(Guid orderId, Guid operationId, string type, string request,
-        Func<Reservation?, Task<ReservationResult>> apply, bool recordRejections = true) =>
-        transactions.ExecuteInTransaction(async () =>
+    private async Task<ReservationResult> ExecuteAsync(Guid orderId, Guid operationId, string type, string request,
+        Func<Reservation?, Task<ReservationResult>> apply, bool recordRejections = true, Guid? correlationOperation = null, int? quoteVersion = null)
+    {
+        var committed = false;
+        var result = await transactions.ExecuteInTransaction(async () =>
         {
             await store.LockOrderAsync(orderId);
             var saved = await store.FindOperationAsync(orderId, operationId);
@@ -123,9 +133,17 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
             var current = await store.GetAsync(orderId, forUpdate: true);
             var result = await apply(current);
             if (result.Error is null || recordRejections)
+            {
                 await store.RecordOperationAsync(type, request, result);
+                committed = result.Error is null;
+            }
             return result;
         });
+        if (committed && type == "compensate")
+            OperationSignals.Record("reservation.compensate", "compensated", orderId: orderId,
+                messageId: operationId, operationId: correlationOperation, quoteVersion: quoteVersion, logger: logger);
+        return result;
+    }
 
     private async Task<ReservationResult> ReplaceAsync(Guid orderId, Reservation? current, ReservationItems items)
     {
@@ -287,7 +305,7 @@ internal sealed class ReservationService(IReservationStore store, IStockReposito
             await store.SaveAsync(reopened, replaceItems: false);
             await store.RecordConfirmationAsync(orderId, lockId, signal.QuoteVersion, "ReservationCompensated", "REOPENED");
             return ReservationResult.Accepted(reopened, messageId);
-        }, recordRejections: false);
+        }, recordRejections: false, correlationOperation: lockId, quoteVersion: signal.QuoteVersion);
     }
 
     private async Task<bool> WasLockedAsync(Guid orderId, Guid lockOperationId)

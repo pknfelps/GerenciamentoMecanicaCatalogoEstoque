@@ -1,3 +1,5 @@
+using GerenciamentoMecanica.Observability;
+using GerenciamentoMecanica.SignalTesting;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
@@ -715,6 +717,7 @@ public sealed partial class CatalogStockTests
     [TestCase(true)]
     public async Task AbsentReservationIsConfirmedOnlyWhenReservedStockIsFullyAccountedFor(bool inconsistent)
     {
+        using var signals = new SignalRecording();
         var material = await NewMaterialAsync(5);
         var otherOrder = Guid.NewGuid();
         Assert.That((await Reserve(r => r.ReplaceAsync(otherOrder, Items(materials: [new(material.Id, 1)])))).Error, Is.Null);
@@ -751,9 +754,12 @@ public sealed partial class CatalogStockTests
             }
         }
 
+        Assert.That(signals.Count(OperationSignals.Events, "reservation.compensate", "compensated"), Is.Zero);
         var results = await Task.WhenAll(Reserve(r => r.ApplySignalAsync(signal)), Reserve(r => r.ApplySignalAsync(signal)));
         Assert.That(results.All(result => result.Error is null && result.Reservation is null), Is.True);
         Assert.That(await Reserve(r => r.GetAsync(order)), Is.Null);
+        Assert.That(signals.Count(OperationSignals.Events, "reservation.compensate", "compensated"), Is.EqualTo(1));
+        signals.Evidence("reservation-compensation-replayed-" + inconsistent);
         Assert.That(await StoredBalanceAsync(material.Id), Is.EqualTo((4, 1)));
         var confirmation = await database.QuerySingleAsync<(Guid Id, string Payload)>(
             "SELECT message_id, payload::text FROM reservation_outbox WHERE order_id = @Order", new { Order = order });
