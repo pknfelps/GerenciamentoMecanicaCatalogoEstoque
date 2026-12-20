@@ -73,7 +73,7 @@ public sealed class OutboxPublisher(NpgsqlDataSource dataSource, IAmazonSQS sqs,
             SET status = 'PENDING', attempt_count = 0, next_attempt_at = @Now, last_error = NULL
             WHERE message_id = @MessageId AND status = 'FAILED'
             """, new { MessageId = messageId, Now = clock.GetUtcNow().UtcDateTime }, cancellationToken: cancellationToken));
-        if (updated == 1) OperationSignals.Record("outbox.publish", "resumed", "PENDING", messageId: messageId);
+        if (updated == 1) OperationSignals.Record("outbox.publish", "resumed", "PENDING", correlation: new(MessageId: messageId));
         return updated == 1;
     }
 

@@ -24,7 +24,7 @@ public sealed partial class ServiceTelemetryTests
         var metrics = app.Services.GetRequiredService<MeterProvider>();
         var logs = app.Services.GetRequiredService<LoggerProvider>();
         var order = Guid.NewGuid(); var message = Guid.NewGuid();
-        OperationSignals.Record("outbox.publish", "failed", "FAILED", 5, order, message,
+        OperationSignals.Record("outbox.publish", "failed", "FAILED", 5, new(order, message),
             logger: app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OperationalSignals"));
         traces.ForceFlush(3000); metrics.ForceFlush(3000); logs.ForceFlush(3000);
         foreach (var signal in new[] { "traces", "metrics", "logs" })
