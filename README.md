@@ -2,6 +2,12 @@
 
 Serviço ASP.NET Core do sistema de gerenciamento da mecânica. Mantém o catálogo de serviços, o estoque de materiais e as reservas das ordens de serviço em seu próprio database PostgreSQL.
 
+## Topologia e propriedade
+
+[Topologia e propriedade dos recursos da Fase 4](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/c46a44eff6b198a08edb62f0ee91141c5872dcda/docs/arquitetura/topologia.md).
+
+Este repositório mantém o workload de `catalogo-estoque`, schema/carga e outbox em `mecanica_catalogo_estoque`, além da entrada SQS e DLQ. BancoDados provisiona RDS/database/papéis; Infraestrutura mantém cluster, namespace, Pod Identity e ingresso. O serviço aplica seu schema pelo Job do próprio deploy.
+
 ## Participação na Saga
 
 Catálogo e Estoque aplica a transação de reserva antes de confirmar seu resultado. Publica `ReservationReleased` na recusa, `ReservationReopened` no pedido de alteração, `ReservationCompleted` no consumo e `ReservationCompensated` na recuperação de uma emissão encerrada.
@@ -87,3 +93,8 @@ Ative o consumidor com `Inbox__Enabled=true`, `Inbox__Region` e `Inbox__QueueNam
 Em `CompensateQuote`, o bloqueio correspondente volta a `EDITABLE` e mantém os itens e o saldo reservado. A confirmação `ReservationCompensated` informa `REOPENED` ou, se a reserva estiver ausente e o estoque reservado estiver reconciliado com as reservas ativas, `ABSENT`. Bloqueios divergentes ou saldo sem confirmação seguem as tentativas do consumidor e a fila de falhas.
 
 O consumidor usa long polling e confirma a mensagem após aplicar a transação ou identificar que o evento já foi processado ou superado. Mensagens que aguardam uma etapa e mensagens inválidas seguem a visibilidade e o redrive configurados na fila. Use `SAGA_SQS_TEST_MANIFEST` para testar com o perfil local da Saga.
+
+
+## Descarte
+
+O fluxo manual de remoção de workloads e recursos próprios está descrito em [Descarte do ambiente](deploy/DESTROY.md).
