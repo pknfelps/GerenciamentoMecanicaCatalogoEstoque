@@ -253,12 +253,27 @@ A revalidação completa, sem filtro de testes, aprovou **110 testes, zero falho
 
 | Evidência da entrega | Estado |
 | --- | --- |
-| Release/tag/commit integrado | Pendente de publicação da versão entregue. |
-| Testes/cobertura preservados | Suíte local completa aprovada na REQ-10-02 com PostgreSQL 16.15/SQS, 121 testes e 84,91%. Falta preservar os relatórios vinculados à release entregue. |
-| OpenAPI da release | Geração local conferida; falta preservar o artefato da revisão publicada. |
-| Deploy em Hom | Pendente do vínculo com SHA integrado/testado, digest, ambiente, execução/tentativa e rollout. O workflow publica `service-deploy.json`. |
-| Integração SQS | Componentes reais de consumo/publicação aprovados nas suítes com manifesto, endpoint/URLs/credenciais/CA locais. Host avulso com CA do emulador não foi validado. |
-| Postman/Swagger central | Pendentes das REQ-11-09/REQ-11-10. |
+| Release/tag/commit integrado | Release definitiva pendente. A revisão implantada em Hom está identificada abaixo. |
+| Testes/cobertura preservados | [Relatório da CI em Hom](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50669459590/artifacts/17384005023) conferido. Preservação na release definitiva pendente. |
+| OpenAPI da release | [Contratos da revisão testada](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50669459590/artifacts/17382609214) conferidos, com SHA-256 igual ao da definição de Hom. Vínculo à release definitiva pendente. |
+| Deploy em Hom | Deploy e rollout de [Catálogo e Estoque](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50827210066/attempts/1) confirmados em Hom. SHA e digest detalhados abaixo. |
+| Integração SQS | Componentes reais de consumo/publicação aprovados nas suítes locais e no [BDD integrado em Hom](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/actions/runs/50944499614). Host avulso com CA do emulador permanece fora da validação. |
+| Postman/Swagger central | Coleção central validada em Hom pela REQ-11-09. Pendentes a integração da correção do layout nativo e o Swagger da release (REQ-11-10). |
+
+### Evidências da revisão implantada em Hom (21/12/2026)
+
+Revisão integrada [`690f8de3b24b9b06afe0aaf029980a97ae2dcdbf`](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/commit/690f8de3b24b9b06afe0aaf029980a97ae2dcdbf) e revisão testada `626667519b61ec975f00b46861cd2a2b0923bbc0`. A [CI do PR #15](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50669459590/attempts/1) foi aprovada com Quality Gate, build, testes, manifestos e publicação do OpenAPI. Os registros originais de deploy correspondem aos SHAs e digests dos workloads conferidos em Hom em 22/12/2026.
+
+| Componente | Testes aprovados | Cobertura de linhas |
+| --- | ---: | ---: |
+| Catálogo e Estoque | 137, zero falhos/ignorados | 1588/1850 (85,84%) |
+
+- [Artefato de testes e cobertura](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50669459590/artifacts/17384005023), SHA-256 do ZIP `569ac4454d9733c235a122bd5fab9601ef80c10ffb9f70199e76a2aca1acc731`.
+- [Artefato OpenAPI](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50669459590/artifacts/17382609214), SHA-256 do ZIP `e078ee76da6a70e84e778f72fc8d792bbd0546df685922a01194efa4ed6153fd`. Os documentos OpenAPI 3.0.4 correspondem aos hashes e às rotas avaliadas pelo Gateway.
+  - Catálogo e Estoque: 10 operações, SHA-256 `f97e5b4dd5f90eb9a06f13c65180a9e02463fe536a0d750ff00b8d301fe8ef56`.
+- Catálogo e Estoque: [registro do deploy](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/50827210066/artifacts/17449053769), imagem `sha256:6927dcd981669f7b6c930b8ae943435a80a09196b1aa0a647bd2062854a76108`, rollout verificado e réplica atual pronta (1/1).
+
+Os artefatos de CI estavam disponíveis na conferência, com retenção até 20/03/2027. Os hashes foram conferidos e as cópias foram preservadas localmente. A vinculação à release definitiva e a preservação nela permanecem pendentes. O Gateway avaliado segue no mesmo deployment.
 
 O [modelo/checklist comuns](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/89ac6be7aa8e2ab5b0879ac2eb2869c9be5e7532/docs/documentacao/README.md) orienta a conferência. Links de Infraestrutura fixam o commit local revisado e dependem de sua publicação no GitHub. A tarefa permanece em revisão enquanto faltarem os aceites e os vínculos da versão entregue.
 
