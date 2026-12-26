@@ -240,6 +240,7 @@ internal sealed class SafeTraceProcessor : BaseProcessor<Activity>
 {
     public override void OnEnd(Activity activity)
     {
+        if (MessagingTraceSanitizer.Sanitize(activity)) return;
         if (activity.Source.Name == OperationSignals.MeterName && activity.Kind == ActivityKind.Internal)
             SanitizeOperation(activity);
         else if (activity.Source.Name == "Mecanica.Outbox" && activity.Kind == ActivityKind.Producer)
