@@ -277,6 +277,16 @@ Os artefatos de CI estavam disponíveis na conferência, com retenção até 20/
 
 O [modelo/checklist comuns](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/0f52191e1b588bad1dd8178ad263c22d4039bada/docs/documentacao/README.md) orienta a conferência. Links de Infraestrutura fixam uma revisão publicada, conferida na auditoria documental da REQ-11-11. A tarefa permanece em revisão enquanto faltarem os aceites e os vínculos da versão entregue.
 
+### Cobertura atual por revisão — REQ-06-08
+
+Coleta local completa em 27/12/2026 no SHA `e50ff085977d1bd65961605f87ad8446deba0277`, antes desta alteração documental. SDK 10.0.402, dotnet-coverage 18.8.0 e Docker local; sem filtro de testes, sem falhas ou ignorados. Não é evidência de uma nova execução de CI ou deploy de Hom.
+
+| Componente | Testes aprovados | Linhas cobertas / executáveis | Cobertura |
+| --- | ---: | ---: | ---: |
+| Catálogo e Estoque | 156 | 1650/1913 | 86.25% |
+
+[Relatório e reprodução](docs/evidencias/req-06-08-cobertura-local.md) · [Manifesto do pacote](docs/evidencias/req-06-08-cobertura-local.json). Pacote de revisão `coverage-catalogo-estoque-e50ff085977d1bd65961605f87ad8446deba0277.zip`, SHA-256 `70d8fbe5f91b0823cda3b46c1a7cdc6c32d313c135c4f6523bfc1e79e14360be`. Publicação/anexo na release correspondente e o link definitivo continuam pendentes.
+
 ## Instrumentação dos fluxos HTTP
 
 Verificação local da REQ-10-02: **121 testes completos aprovados, zero falhos/ignorados; 84,91% de cobertura**.
