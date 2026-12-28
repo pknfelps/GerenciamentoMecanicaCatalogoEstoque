@@ -17,7 +17,7 @@ O catálogo guarda descrição, horas e preço por hora. O estoque distingue qua
 | Pagamento/Compositor → reserva | `GET /internal/reservations/{order_id}`, com suas próprias ServiceAccounts para leitura. |
 | Mensagens da Saga | Consome os sinais de OS/Pagamento e publica a confirmação ao serviço que aguarda o efeito, por SQS/outbox. |
 
-As chamadas internas usam `https://catalogo-estoque.catalogo-estoque.svc.cluster.local:8443`, token projetado para `mecanica:catalogo-estoque` e TokenReview. A [política de autorização](src/GerenciamentoMecanicaCatalogoEstoque/Infrastructure/Authentication/WorkloadAuthorization.cs) separa escrita de OS e leitura de Pagamento/Compositor. O JWT de usuário não substitui o token de serviço. A entrada pública continua validando o JWT e a correspondência dos cabeçalhos de identidade quando enviados pelo Gateway.
+As chamadas internas usam `https://catalogo-estoque.catalogo-estoque.svc.cluster.local:8443`, token projetado para `mecanica:catalogo-estoque` e TokenReview. A [política de autorização](src/GerenciamentoMecanicaCatalogoEstoque/Infrastructure/Authentication/WorkloadAuthorization.cs) separa escrita de OS e leitura de Pagamento/Compositor. O JWT de usuário não substitui o token de serviço. A autenticação de usuário utiliza exclusivamente o contexto do Gateway no listener HTTP/8080 protegido. O Gateway/Authorizer valida o JWT e sobrescreve os cabeçalhos reservados; HTTPS/8443 não aceita esses cabeçalhos como identidade de usuário.
 
 ### Modelo da reserva e valores de referência
 
@@ -85,9 +85,6 @@ Remove-Item Env:PGPASSWORD
 
 ```powershell
 $env:ConnectionStrings__DefaultConnection = "Host=127.0.0.1;Port=$env:PGPORT;Database=mecanica_catalogo_estoque;Username=mecanica_catalogo_estoque_app;Password=catalogo-app-local;SSL Mode=Disable"
-$env:Jwt__Issuer = 'catalog-stock-local'
-$env:Jwt__Audience = 'catalog-stock-local'
-$env:Jwt__Key = 'catalog-stock-local-only-key-at-least-32-characters'
 $env:Inbox__Enabled = 'false'
 $env:Outbox__Enabled = 'false'
 Remove-Item Env:Runtime__DatabaseSecretId,Env:Runtime__JwtSecretId -ErrorAction SilentlyContinue
@@ -95,7 +92,7 @@ dotnet restore GerenciamentoMecanicaCatalogoEstoque.slnx
 dotnet run --project src/GerenciamentoMecanicaCatalogoEstoque --no-launch-profile -- --urls http://127.0.0.1:8080
 ```
 
-Esse ensaio fornece banco/JWT locais e mantém os workers desligados para a consulta HTTP. `SSL Mode=Disable` se limita ao banco local; em RDS o processo valida CA e hostname. Em AWS, `Runtime__DatabaseSecretId` e `Runtime__JwtSecretId` apontam para Secrets lidos na inicialização por Pod Identity.
+Esse ensaio fornece banco e contexto sintético do Gateway em loopback e mantém os workers desligados para a consulta HTTP. `SSL Mode=Disable` se limita ao banco local; em RDS o processo valida CA e hostname. Em AWS, `Runtime__DatabaseSecretId` aponta somente para a credencial de aplicação do proprietário, lida por Pod Identity; o runtime não lê o Secret JWT.
 
 ### Conferir probes, catálogo e estoque
 
@@ -105,23 +102,13 @@ Em outro terminal, as três probes devem retornar HTTP 200 e `Healthy`. Startup/
 Invoke-RestMethod http://127.0.0.1:8080/health/startup
 Invoke-RestMethod http://127.0.0.1:8080/health/live
 Invoke-RestMethod http://127.0.0.1:8080/health/ready
-function ConvertTo-LocalBase64Url([byte[]]$Value) {
-    [Convert]::ToBase64String($Value).TrimEnd('=').Replace('+','-').Replace('/','_')
-}
-$localKey = 'catalog-stock-local-only-key-at-least-32-characters'
-$localHeader = ConvertTo-LocalBase64Url ([Text.Encoding]::UTF8.GetBytes('{"alg":"HS256","typ":"JWT"}'))
-$localClaims = @{ sub=[guid]::NewGuid().ToString(); role='Mechanic'; iss='catalog-stock-local'; aud='catalog-stock-local'; exp=[DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds() } | ConvertTo-Json -Compress
-$localPayload = ConvertTo-LocalBase64Url ([Text.Encoding]::UTF8.GetBytes($localClaims))
-$localUnsigned = "$localHeader.$localPayload"
-$localSigner = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($localKey))
-try { $localSignature = ConvertTo-LocalBase64Url ($localSigner.ComputeHash([Text.Encoding]::UTF8.GetBytes($localUnsigned))) }
-finally { $localSigner.Dispose() }
-$localHeaders = @{ Authorization="Bearer $localUnsigned.$localSignature" }
+# Contexto sintetico do Gateway: somente neste host isolado em loopback.
+$localHeaders = @{ 'X-Mecanica-User-Id'='d6221a66-8114-4d0b-b088-397b8d0d5393'; 'X-Mecanica-User-Role'='Mechanic' }
 Invoke-RestMethod 'http://127.0.0.1:8080/Catalog?id=8dcc551f-5c3a-4746-8f51-a18be6107a2f' -Headers $localHeaders | Select-Object id,description,hours,pricePerHour
 Invoke-RestMethod 'http://127.0.0.1:8080/Stock?id=b03ae302-a3dc-40ba-a7ce-2430a7f0ee5d' -Headers $localHeaders | Select-Object id,name,brand,price,amount,reservedAmount
 ```
 
-Esperado: HTTP 200 e uma lista com cada UUID/valor do seed. Sem Bearer, `/Catalog` retorna 401. O JWT é gerado em memória somente para este host local; em Hom/Prd o token é emitido pela AuthFunction. A consulta a reservas internas exige ServiceAccount/TokenReview e não aceita esse JWT como substituto. Encerre o host com `Ctrl+C`.
+Esperado: HTTP 200 e uma lista com cada UUID/valor do seed. Sem o contexto do Gateway, `/Catalog` retorna 401. Os cabeçalhos simulam o Gateway somente em loopback. Em Hom/Prd, o cliente envia o JWT ao Gateway; o Authorizer o valida e fornece o contexto sobrescrito. A consulta a reservas internas continua exigindo ServiceAccount/TokenReview em HTTPS/8443; cabeçalhos de usuário não substituem essa identidade. Encerre o host com `Ctrl+C`.
 
 ### SQS local, URLs e credenciais
 
@@ -197,7 +184,7 @@ kubectl kustomize deploy/kubernetes/overlays/prd
 | [Deploy](.github/workflows/deploy.yml) | Manual por ambiente ou push quando `DEPLOY_AUTO_HOM`/`DEPLOY_AUTO_PRD` está habilitado. Seleciona CI/revisão aprovada, publica/reutiliza imagem por digest, inicializa schema e verifica rollout. |
 | [Destroy](.github/workflows/destroy.yml) | Manual, fases `workload`/`resources`: aplicação e depois filas/DLQ, respeitando dependências. [Procedimento](deploy/DESTROY.md). |
 
-`develop → hom`, `main → prd`. Namespace/Deployment/ServiceAccount `catalogo-estoque`, imagem `mecanica/catalogo-estoque`. `AWS_ROLE_ARN`/`AWS_REGION` pertencem ao Environment; OIDC autentica a pipeline e Pod Identity o runtime. O processo lê `/mecanica/<ambiente>/database/catalogo-estoque` e `/mecanica/<ambiente>/base/jwt` na inicialização. A imagem inclui a CA regional do RDS para validar certificado/hostname.
+`develop → hom`, `main → prd`. Namespace/Deployment/ServiceAccount `catalogo-estoque`, imagem `mecanica/catalogo-estoque`. `AWS_ROLE_ARN`/`AWS_REGION` pertencem ao Environment; OIDC autentica a pipeline e Pod Identity o runtime. O processo lê somente `/mecanica/<ambiente>/database/catalogo-estoque` na inicialização; não lê chave JWT. A imagem inclui a CA regional do RDS para validar certificado/hostname.
 
 O Job de deploy aplica `Init.sql` e `GrantApplicationAccess.sql` da revisão do serviço e executa [VerifyReadiness.sql](sql/VerifyReadiness.sql) com o papel app antes do rollout. Mantenha a consulta coerente com a readiness do processo. Cada ambiente é recriado vazio; não há reaplicação de schema divergente como migração automática.
 
@@ -324,3 +311,7 @@ Os contratos da REQ-09-12 distinguem base, dados, aplicações e entrada públic
 ## Coordenação do ciclo de ambiente
 
 A [preparação da REQ-08-10](docs/evidencias/req-08-10-coordenacao.md) integra as entradas proprietárias ao coordenador com revisão congelada e trava global. O aceite integrado fica para o próximo ciclo autorizado de Hom.
+
+## Autenticação por contexto do Gateway — REQ-03-22
+
+O runtime aceita um UUID e um papel reconhecido, únicos, somente no listener HTTP/8080. O ingresso desse listener é restrito ao NLB privado. HTTPS/8443 mantém ServiceAccount/TokenReview e rejeita contexto de usuário. Não há validação local ou leitura do segredo de assinatura JWT nos microsserviços. [Contrato, limites e validações locais](docs/evidencias/req-03-22-contexto-gateway.md). O aceite real depende do próximo deploy autorizado de Hom.

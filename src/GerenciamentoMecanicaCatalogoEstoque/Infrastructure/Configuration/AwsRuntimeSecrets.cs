@@ -11,26 +11,29 @@ internal static class AwsRuntimeSecrets
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    internal static async Task ConfigureAsync(ConfigurationManager configuration, bool readJwt = true)
+    internal static Task ConfigureAsync(ConfigurationManager configuration) =>
+        ConfigureAsync(configuration, region => new AmazonSecretsManagerClient(region));
+
+    internal static async Task ConfigureAsync(ConfigurationManager configuration,
+        Func<RegionEndpoint, IAmazonSecretsManager> createClient)
     {
         var databaseSecretId = configuration["Runtime:DatabaseSecretId"];
-        var jwtSecretId = readJwt ? configuration["Runtime:JwtSecretId"] : null;
-        if (databaseSecretId is null && jwtSecretId is null)
+        if (databaseSecretId is null)
             return;
 
-        if (string.IsNullOrWhiteSpace(databaseSecretId) || (readJwt && string.IsNullOrWhiteSpace(jwtSecretId)))
-            throw new InvalidOperationException("Configure the runtime secret IDs required for this operation.");
+        if (string.IsNullOrWhiteSpace(databaseSecretId))
+            throw new InvalidOperationException("Configure Runtime:DatabaseSecretId.");
 
         var regionName = configuration["AWS_REGION"] ?? "us-east-1";
-        using var client = new AmazonSecretsManagerClient(RegionEndpoint.GetBySystemName(regionName));
+        using var client = createClient(RegionEndpoint.GetBySystemName(regionName));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
-        var values = await ReadAsync(client, databaseSecretId, jwtSecretId, timeout.Token);
+        var values = await ReadAsync(client, databaseSecretId, timeout.Token);
         configuration.AddInMemoryCollection(values);
     }
 
     internal static async Task<Dictionary<string, string?>> ReadAsync(
-        IAmazonSecretsManager client, string databaseSecretId, string? jwtSecretId, CancellationToken cancellationToken)
+        IAmazonSecretsManager client, string databaseSecretId, CancellationToken cancellationToken)
     {
         var database = await ReadSecretAsync<DatabaseSecret>(client, databaseSecretId, cancellationToken);
 
@@ -55,14 +58,6 @@ internal static class AwsRuntimeSecrets
         {
             ["ConnectionStrings:DefaultConnection"] = connection.ConnectionString
         };
-        if (jwtSecretId is not null)
-        {
-            var jwt = await ReadSecretAsync<JwtSecret>(client, jwtSecretId, cancellationToken);
-            if (string.IsNullOrWhiteSpace(jwt.Key) || jwt.Key.Length < 32)
-                throw new InvalidOperationException("The JWT runtime secret does not contain a valid signing key.");
-            values["Jwt:Key"] = jwt.Key;
-        }
-
         return values;
     }
 
@@ -88,5 +83,4 @@ internal static class AwsRuntimeSecrets
     private sealed record DatabaseSecret(
         string? Host, int Port, [property: JsonPropertyName("dbname")] string? Database, string? Username, string? Password);
 
-    private sealed record JwtSecret(string? Key);
 }

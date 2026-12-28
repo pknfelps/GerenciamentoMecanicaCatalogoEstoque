@@ -1,3 +1,4 @@
+using GerenciamentoMecanica.GatewayTesting;
 using GerenciamentoMecanica.Observability;
 using GerenciamentoMecanica.SignalTesting;
 using System.IdentityModel.Tokens.Jwt;
@@ -80,6 +81,7 @@ public sealed partial class CatalogStockTests
         host = new TestHost(connectionString, reviewerTokenFile);
         client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = CreateToken("Mechanic");
+        client.SetGatewayUser("Mechanic", Guid.Parse("d6221a66-8114-4d0b-b088-397b8d0d5393"));
     }
 
     [OneTimeTearDown]
@@ -122,6 +124,7 @@ public sealed partial class CatalogStockTests
         using var unauthorized = await anonymous.GetAsync("/Catalog");
         Assert.That(unauthorized.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
         anonymous.DefaultRequestHeaders.Authorization = CreateToken("Customer");
+        anonymous.SetGatewayUser("Customer", Guid.Parse("d6221a66-8114-4d0b-b088-397b8d0d5393"));
         using var forbidden = await anonymous.GetAsync("/Stock");
         Assert.That(forbidden.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
 
@@ -863,6 +866,7 @@ public sealed partial class CatalogStockTests
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            builder.ConfigureServices(services => services.AddSingleton<Microsoft.AspNetCore.Hosting.IStartupFilter, GerenciamentoMecanica.GatewayTesting.GatewayTestListener>());
             builder.UseSetting("ConnectionStrings:DefaultConnection", connection);
             builder.UseSetting("Jwt:Key", Key);
             builder.UseSetting("Jwt:Issuer", Issuer);
