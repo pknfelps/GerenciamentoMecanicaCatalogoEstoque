@@ -8,84 +8,79 @@ using Npgsql;
 
 namespace GerenciamentoMecanicaCatalogoEstoque.Tests;
 
-public class AwsRuntimeSecretsTests
+public sealed class AwsRuntimeSecretsTests
 {
     private const string DatabaseId = "/mecanica/hom/database/catalogo-estoque";
-    private const string JwtId = "/mecanica/hom/base/jwt";
     private const string DatabasePayload = """
-        {"engine":"postgres","host":"catalog-stock.example.test","port":5432,"dbname":"mecanica_catalogo_estoque","username":"mecanica_catalogo_estoque_app","password":"local-test;password"}
+        {"host":"database.example.test","port":5432,"dbname":"mecanica_owner","username":"owner_app","password":"local-test;password"}
         """;
-    private const string SigningKey = "local-test-signing-key-only-00000000";
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task LoadsTheDatabaseAndOnlyRequestsTheJwtSecretForTheWebProcess(bool readJwt)
+    [Test]
+    public async Task ReadsOnlyTheOwnersDatabaseSecretAndIgnoresObsoleteJwtSettings()
     {
-        using var secrets = new TestSecrets(DatabasePayload, $$"""{"key":"{{SigningKey}}"}""");
-
-        var settings = await AwsRuntimeSecrets.ReadAsync(secrets, DatabaseId, readJwt ? JwtId : null, default);
-        var connection = new NpgsqlConnectionStringBuilder(settings["ConnectionStrings:DefaultConnection"]);
-
-        using (Assert.EnterMultipleScope())
+        using var configuration = new ConfigurationManager
         {
-            Assert.That(secrets.Requests, Is.EqualTo(readJwt ? new[] { DatabaseId, JwtId } : new[] { DatabaseId }));
-            Assert.That(connection.Host, Is.EqualTo("catalog-stock.example.test"));
-            Assert.That(connection.Port, Is.EqualTo(5432));
-            Assert.That(connection.Database, Is.EqualTo("mecanica_catalogo_estoque"));
-            Assert.That(connection.Username, Is.EqualTo("mecanica_catalogo_estoque_app"));
+            ["Runtime:DatabaseSecretId"] = DatabaseId,
+            ["Runtime:JwtSecretId"] = "/obsolete/jwt/never-readable"
+        };
+        using var secrets = new SecretSource(DatabasePayload);
+        await AwsRuntimeSecrets.ConfigureAsync(configuration, _ => secrets);
+        var connection = new NpgsqlConnectionStringBuilder(configuration.GetConnectionString("DefaultConnection"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(secrets.Requests, Is.EqualTo(new[] { DatabaseId }));
+            Assert.That(configuration["Jwt:Key"], Is.Null);
+            Assert.That(connection.Host, Is.EqualTo("database.example.test"));
+            Assert.That(connection.Database, Is.EqualTo("mecanica_owner"));
+            Assert.That(connection.Username, Is.EqualTo("owner_app"));
             Assert.That(connection.Password, Is.EqualTo("local-test;password"));
             Assert.That(connection.SslMode, Is.EqualTo(SslMode.VerifyFull));
             Assert.That(connection.RootCertificate, Does.EndWith("rds-ca.pem"));
-            Assert.That(settings.GetValueOrDefault("Jwt:Key"), Is.EqualTo(readJwt ? SigningKey : null));
-        }
+        });
     }
 
-    [TestCase("""{"port":"unexpected-password"}""")]
-    [TestCase("""{"host":"catalog-stock.example.test","port":5432}""")]
-    public void RejectsInvalidDatabaseSecretsWithoutExposingTheirPayload(string payload)
+    [TestCase("{\"port\":\"private-value\"}")]
+    [TestCase("{\"host\":\"database.example.test\",\"port\":0}")]
+    [TestCase("{\"host\":\"database.example.test\",\"port\":5432}")]
+    public void RejectsInvalidDatabaseDataWithoutApplyingOrExposingIt(string payload)
     {
-        using var secrets = new TestSecrets(payload, """{"key":"unused"}""");
-
-        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await AwsRuntimeSecrets.ReadAsync(secrets, DatabaseId, JwtId, default));
-
-        Assert.That(error!.ToString(), Does.Not.Contain("unexpected-password"));
+        using var configuration = new ConfigurationManager { ["Runtime:DatabaseSecretId"] = DatabaseId };
+        using var secrets = new SecretSource(payload);
+        var error = Assert.ThrowsAsync<InvalidOperationException>(() => AwsRuntimeSecrets.ConfigureAsync(configuration, _ => secrets));
+        Assert.That(error!.ToString(), Does.Not.Contain("private-value"));
+        Assert.That(configuration.GetConnectionString("DefaultConnection"), Is.Null);
         Assert.That(secrets.Requests, Is.EqualTo(new[] { DatabaseId }));
     }
 
     [Test]
-    public void RejectsASecretWithAShortSigningKey()
+    public void RejectsAnEmptyDatabaseIdBeforeCreatingAClient()
     {
-        using var secrets = new TestSecrets(DatabasePayload, """{"key":"local-short-key"}""");
-
-        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await AwsRuntimeSecrets.ReadAsync(secrets, DatabaseId, JwtId, default));
-
-        Assert.That(error!.Message, Does.Contain("signing key"));
+        using var configuration = new ConfigurationManager { ["Runtime:DatabaseSecretId"] = " " };
+        Assert.ThrowsAsync<InvalidOperationException>(() => AwsRuntimeSecrets.ConfigureAsync(configuration,
+            _ => throw new AssertionException("No AWS client expected.")));
     }
 
     [Test]
-    public void RejectsIncompleteAwsConfigurationBeforeCreatingAClient()
+    public async Task LocalConfigurationDoesNotRequireAnyJwtOrAwsClient()
     {
-        using var configuration = new ConfigurationManager();
-        configuration["Runtime:DatabaseSecretId"] = DatabaseId;
-
-        Assert.ThrowsAsync<InvalidOperationException>(() => AwsRuntimeSecrets.ConfigureAsync(configuration));
+        using var configuration = new ConfigurationManager
+        {
+            ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=local;Username=local",
+            ["Runtime:JwtSecretId"] = "/obsolete/jwt/never-readable"
+        };
+        await AwsRuntimeSecrets.ConfigureAsync(configuration, _ => throw new AssertionException("No AWS client expected."));
+        Assert.That(configuration["Jwt:Key"], Is.Null);
+        Assert.That(configuration.GetConnectionString("DefaultConnection"), Does.Contain("Database=local"));
     }
 
-    private sealed class TestSecrets(string databasePayload, string jwtPayload)
-        : AmazonSecretsManagerClient(new AnonymousAWSCredentials(), RegionEndpoint.USEast1)
+    private sealed class SecretSource(string payload) : AmazonSecretsManagerClient(new AnonymousAWSCredentials(), RegionEndpoint.USEast1)
     {
-        public List<string> Requests { get; } = [];
-
-        public override Task<GetSecretValueResponse> GetSecretValueAsync(
-            GetSecretValueRequest request, CancellationToken cancellationToken = default)
+        internal List<string> Requests { get; } = [];
+        public override Task<GetSecretValueResponse> GetSecretValueAsync(GetSecretValueRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request.SecretId);
-            return Task.FromResult(new GetSecretValueResponse
-            {
-                SecretString = request.SecretId == DatabaseId ? databasePayload : jwtPayload
-            });
+            Assert.That(request.SecretId, Is.EqualTo(DatabaseId), "JWT and cross-owner secrets must never be read.");
+            return Task.FromResult(new GetSecretValueResponse { SecretString = payload });
         }
     }
 }
