@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "requirement": "REQ-08-12",
+  "repository": "pknfelps/GerenciamentoMecanicaCatalogoEstoque",
+  "candidateAtPreparation": "b7695852e94107a1c096a980a31c7fac3e065fed",
+  "finalTagTarget": null,
+  "finalVersion": null,
+  "deployments": [
+    {
+      "component": "catalogo-estoque",
+      "repository": "pknfelps/GerenciamentoMecanicaCatalogoEstoque",
+      "commit": "6077fa29757891647e1d9e0b77076f1d066d5046",
+      "deployment": "catalogo-estoque/catalogo-estoque",
+      "imageDigest": "sha256:135e5054320442172f8292314a5cb23b2c38905ef0a157667a6e97bdd118f1a7",
+      "deploymentRevision": "1",
+      "workflowRun": "https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/52364029819/attempts/1",
+      "ci": {
+        "run": "https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/52307240524/attempts/1",
+        "testedCommit": "b040e9a2a33a1b69b1eda39003c6f79c4bec3e06",
+        "pullRequest": 26,
+        "coverageReport": "https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/52307240524/artifacts/18054362832",
+        "lineCoverage": 87.27,
+        "testsPassed": 179,
+        "qualityGate": "passed"
+      },
+      "rollout": "verified"
+    }
+  ],
+  "coverage": {
+    "component": "catalogo-estoque",
+    "repository": "pknfelps/GerenciamentoMecanicaCatalogoEstoque",
+    "testedRevision": "b040e9a2a33a1b69b1eda39003c6f79c4bec3e06",
+    "sourceTree": "2a7c8ab4539dbdbce76dc269ddc90e5fcebce4c7",
+    "candidateRevision": "dee870045e8a3967501b6056c390ef0c1c6e0868",
+    "candidateTree": "72981b3f595de2a617ea7f280edcd3fbaaef01c5",
+    "coverageInputsEqual": true,
+    "changedPathsOutsideCoverageInputs": [
+      ".github/workflows/deploy.yml",
+      "docs/evidencias/req-09-02-workflows.md"
+    ],
+    "sourceArtifact": {
+      "artifactId": 18054362832,
+      "name": "coverage-b040e9a2a33a1b69b1eda39003c6f79c4bec3e06",
+      "runId": 52307240524,
+      "attempt": 1,
+      "sha256": "a307c3a756e0509738e84339e622a92e4f07ebd6a47480b6fbfa7139420808cf",
+      "bytes": 122089,
+      "url": "https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/52307240524/artifacts/18054362832",
+      "retrievedEarlierAndRevalidatedLocally": true
+    },
+    "profiles": [
+      {
+        "component": "catalogo-estoque",
+        "directory": "standard",
+        "assembly": "GerenciamentoMecanicaCatalogoEstoque",
+        "kind": "archived-original-CI",
+        "linesCovered": 1645,
+        "linesValid": 1885,
+        "coveragePercent": 87.27,
+        "testsPassed": 179,
+        "suiteTestsPassed": 179
+      }
+    ],
+    "kind": "prepared-from-archived-ci-not-published",
+    "asset": "coverage-catalogo-estoque-b040e9a2a33a1b69b1eda39003c6f79c4bec3e06.zip",
+    "sha256": "4356ea0a76cbc1e0a6120717ccca2e9c5fda5f73d8ce04ae832088ce8f92beeb",
+    "bytes": 253311,
+    "entries": 11
+  },
+  "coverageInputCorrespondence": {
+    "component": "catalogo-estoque",
+    "coverageTestedRevision": "b040e9a2a33a1b69b1eda39003c6f79c4bec3e06",
+    "previouslyComparedCandidate": "dee870045e8a3967501b6056c390ef0c1c6e0868",
+    "candidateAtPreparation": "b7695852e94107a1c096a980a31c7fac3e065fed",
+    "additionalChangedPaths": [
+      "README.md",
+      "docs/evidencias/req-06-08-cobertura-atual.json",
+      "docs/evidencias/req-06-08-cobertura-atual.md"
+    ],
+    "coverageInputsStillEqual": true
+  },
+  "cycleAsset": {
+    "file": "evidence-hom-cycle-2026-12-31.zip",
+    "sha256": "3a83dffc1e8bfca037c212fa509d5e99bec2ee4c380d7bd4d253f79067054d5e",
+    "bytes": 71076,
+    "entries": 64,
+    "repository": "pknfelps/GerenciamentoMecanicaInfraestrutura",
+    "kind": "cycle",
+    "localPath": "artifacts/req-08-12/release-assets/evidence-hom-cycle-2026-12-31.zip",
+    "releaseUrl": null,
+    "downloadUrl": null,
+    "publication": "pending-authorization"
+  },
+  "publication": "pending-authorization",
+  "releaseUrl": null,
+  "bddRun": "https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/actions/runs/52976524093",
+  "cycleReportDocument": {
+    "url": "https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/152c4faa58f69d7be21559b6a168848a7f6d51fc/docs/evidencias/req-08-12.md",
+    "commit": "152c4faa58f69d7be21559b6a168848a7f6d51fc",
+    "availability": "local-commit-awaiting-push-and-integration",
+    "notAReleaseUrl": true
+  },
+  "remoteAcceptanceRepeated": false,
+  "remoteRepetitionWaived": true,
+  "deliveryAsset": {
+    "file": "evidence-catalogo-estoque-hom-2026-12-31.zip",
+    "sha256": "e042422a0eb4abbca6804b420f774c81e90a9e1de7730ef60d537976bf1e8794",
+    "bytes": 4227,
+    "entries": 6,
+    "repository": "pknfelps/GerenciamentoMecanicaCatalogoEstoque",
+    "kind": "service-delivery",
+    "localPath": "artifacts/req-08-12/release-assets/evidence-catalogo-estoque-hom-2026-12-31.zip",
+    "releaseUrl": null,
+    "downloadUrl": null,
+    "publication": "pending-authorization"
+  },
+  "coverageAsset": {
+    "file": "coverage-catalogo-estoque-b040e9a2a33a1b69b1eda39003c6f79c4bec3e06.zip",
+    "sha256": "4356ea0a76cbc1e0a6120717ccca2e9c5fda5f73d8ce04ae832088ce8f92beeb",
+    "bytes": 253311,
+    "repository": "pknfelps/GerenciamentoMecanicaCatalogoEstoque",
+    "kind": "coverage",
+    "localPath": "artifacts/req-06-08/release-assets/coverage-catalogo-estoque-b040e9a2a33a1b69b1eda39003c6f79c4bec3e06.zip",
+    "releaseUrl": null,
+    "downloadUrl": null,
+    "publication": "pending-authorization"
+  }
+}
