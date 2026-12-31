@@ -264,7 +264,17 @@ Os artefatos de CI estavam disponíveis na conferência, com retenção até 20/
 
 O [modelo/checklist comuns](https://github.com/pknfelps/GerenciamentoMecanicaInfraestrutura/blob/0f52191e1b588bad1dd8178ad263c22d4039bada/docs/documentacao/README.md) orienta a conferência. Links de Infraestrutura fixam uma revisão publicada, conferida na auditoria documental da REQ-11-11. A tarefa permanece em revisão enquanto faltarem os aceites e os vínculos da versão entregue.
 
-### Cobertura atual por revisão — REQ-06-08
+### Pacote de cobertura conferido — REQ-06-08
+
+SHA efetivamente testado pela CI: `b040e9a2a33a1b69b1eda39003c6f79c4bec3e06`. Candidato conferido nesta preparação: `dee870045e8a3967501b6056c390ef0c1c6e0868`. São revisões distintas: a comparação Git confirmou igualdade de todos os arquivos de produção, testes, projetos/dependências, filtros e demais entradas rastreadas, com exceção dos caminhos explicitamente fora da coleta listados no manifesto. As diferenças atuais são somente o pin de deploy/validação de acesso da REQ-09-02 e sua documentação; não foi alegada igualdade da árvore Git inteira.
+
+| Componente | Testes aprovados | Linhas Cobertura | Cobertura |
+| --- | ---: | ---: | ---: |
+| Catálogo e Estoque | 179 | 1645/1885 | 87.27% |
+
+[Relatórios/proveniência](docs/evidencias/req-06-08-cobertura-atual.md) · [Manifesto](docs/evidencias/req-06-08-cobertura-atual.json) · [Artefato original da CI](https://github.com/pknfelps/GerenciamentoMecanicaCatalogoEstoque/actions/runs/52307240524/artifacts/18054362832). ZIP local `coverage-catalogo-estoque-b040e9a2a33a1b69b1eda39003c6f79c4bec3e06.zip`, SHA-256 `4356ea0a76cbc1e0a6120717ccca2e9c5fda5f73d8ce04ae832088ce8f92beeb`; anexo na release e URL definitiva pendentes. Validação desta rodada é local sobre relatórios preservados, sem nova execução de testes da aplicação, CI, deploy ou Hom.
+
+### Coleta local histórica — REQ-06-08 (27/12/2026)
 
 Coleta local completa em 27/12/2026 no SHA `e50ff085977d1bd65961605f87ad8446deba0277`, antes desta alteração documental. SDK 10.0.402, dotnet-coverage 18.8.0 e Docker local; sem filtro de testes, sem falhas ou ignorados. Não é evidência de uma nova execução de CI ou deploy de Hom.
 
